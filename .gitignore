@@ -26,3 +26,6 @@ huggingface_data/
 .ruff_cache/
 
 .DS_Store
+
+forecast_output/
+forecast_output_lsm/
