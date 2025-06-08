@@ -334,8 +334,9 @@ def main(
 
 
     model = load_model(device)
-    model = DDP(model, device_ids=[local_rank])
-
+    if args.dist:
+        model = DDP(model, device_ids=[local_rank])
+        
     # If static graph is not set, LoRA returns errors.
     if cfg.POWER.LORA:
         model._set_static_graph()

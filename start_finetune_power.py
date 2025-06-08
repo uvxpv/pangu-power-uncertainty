@@ -13,7 +13,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     try:
-        rank, world_size, local_rank = ddp_setup()
+        if args.dist:
+            rank, world_size, local_rank = ddp_setup()
+        else:
+            rank = 0
+            world_size = 1
+            local_rank = 0
     except RuntimeError as e:
         print(f"Distributed setup failed: {e}")
         exit(1)
