@@ -94,6 +94,7 @@ class EnergyDataset(Dataset):
         )
         input_dataset_power = input_dataset_power.fillna(0)
 
+        # here we have the target power dataset, needed for EasyUQ Method, if we run the model multiple times
         target_dataset_power = self.power.sel(time=end_time)
         target_dataset_power = target_dataset_power.reindex(
             longitude=input_surface_dataset["longitude"].values,
