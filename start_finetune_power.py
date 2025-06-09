@@ -4,7 +4,7 @@ from pangu_power.finetune.finetune_power import main, test_best_model, ddp_setup
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--type_net", type=str, default="fformula2-mi250")
+    parser.add_argument("--type_net", type=str, default="fformula2")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     parser.add_argument(
         "--start_epoch", type=int, default=1, help="Starting epoch for training"
@@ -24,7 +24,7 @@ if __name__ == "__main__":
         exit(1)
 
     print(f"World size: {world_size if args.dist else 1}")
-    main(rank, args, world_size, local_rank)
+    main(rank, args, local_rank)
 
     # Test the best model on the test dataset
     if rank == 0:
