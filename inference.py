@@ -3,10 +3,8 @@ import os
 import torch
 from pangu_power.era5_data import utils, utils_data
 from pangu_power.era5_data.config import cfg
-from pangu_power.finetune.finetune_power import load_model, create_dataloader
-from pangu_power.models.train_power import model_inference_power, calculate_loss
-from pangu_power.finetune.finetune_power import set_model_device_recursively
-from pangu_power.models.train_power import load_land_sea_mask
+from pangu_power.finetune.finetune_power import set_model_device_recursively, create_dataloader
+from pangu_power.models.train_power import model_inference_power, calculate_loss, load_land_sea_mask
 import xarray as xr
 import numpy as np
 from datetime import datetime
@@ -14,8 +12,8 @@ import torch.nn as nn
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2/24/models/best_model.pth", help="Path to saved model checkpoint")
-    parser.add_argument("--output_dir", type=str, default="./forecast_output_lsm", help="Directory to save outputs")
+    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-lora/24/models/best_model.pth", help="Path to saved model checkpoint")
+    parser.add_argument("--output_dir", type=str, default="./forecast_output_lsm_lora", help="Directory to save outputs")
     parser.add_argument("--num_batches", type=int, default=180, help="Number of batches to process")
     args = parser.parse_args()
 
@@ -91,8 +89,8 @@ if __name__ == "__main__":
     target_arr = np.stack(target_list)
     time_arr = np.array(timestamp_list)
 
-    lat = np.linspace(-90, 90, 721)
-    lon = np.linspace(0, 360, 1440)
+    lat = test_loader.dataset.era5_surface["latitude"].values
+    lon = test_loader.dataset.era5_surface["longitude"].values
 
     ds = xr.Dataset(
         {
