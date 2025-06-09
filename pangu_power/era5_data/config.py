@@ -10,7 +10,7 @@ __C.ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 __C.GLOBAL = ConfigNamespace()
 __C.GLOBAL.DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-__C.GLOBAL.BATCH_SZIE = 1
+__C.GLOBAL.BATCH_SIZE = 1
 
 for dirs in [__C.ROOT_DIR, "your_path"]:
     if os.path.exists(dirs):
@@ -94,23 +94,25 @@ __C.PG.TEST = ConfigNamespace()
 __C.PG.TEST.START_TIME = "20180101"
 __C.PG.TEST.END_TIME = "20181231"
 # __C.PG.TEST.END_TIME = "20180218" # Use shorter time period just to recreate visualizations
-__C.PG.TEST.FREQUENCY = "48h"
+__C.PG.TEST.FREQUENCY = "48h" # if set to 24h, there will be an error, which is likely because the testset in the om1434 folder is not complete
 __C.PG.TEST.BATCH_SIZE = 1
 __C.PG.TEST.USE_LSM = __C.PG.USE_LSM
 
 # Shorten training for testing purposes
-__C.PG.TRAIN.EPOCHS = 5
-__C.PG.TRAIN.END_TIME = "20160102"
-__C.PG.VAL.END_TIME = "20170108"
-__C.PG.TEST.END_TIME = "20180108"
+__C.PG.TRAIN.EPOCHS = 100
+# __C.PG.TRAIN.END_TIME = "20160102"
+# __C.PG.VAL.END_TIME = "20170108"
+# __C.PG.TEST.END_TIME = "20180108"
 
 
 __C.PG.BENCHMARK = ConfigNamespace()
 
+# the real pangu pretrained model with .onnx, which is not used in this repo anymore
 __C.PG.BENCHMARK.PRETRAIN_24 = os.path.join(
     __C.PG_INPUT_PATH,
     "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/om1434/pretrained_model/pangu_weather_24.onnx",
 )
+# the pangu pretrained model (pytorch version) with .pth, which is used in this repo
 __C.PG.BENCHMARK.PRETRAIN_24_torch = os.path.join(
     __C.PG_INPUT_PATH,
     "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/om1434/pretrained_model/pangu_weather_24_torch.pth",
@@ -121,23 +123,23 @@ __C.POWER = ConfigNamespace()
 # Specifies if the model should be trained from scratch (pretrained pangu weights will be used) or if a checkpoint should be used.
 __C.POWER.USE_CHECKPOINT = False
 # If POWER.USE_CHECKPOINT == True: Select the checkpoint to start the training from. The model is loaded from the checkpoint.
-__C.POWER.CHECKPOINT = ""
+__C.POWER.CHECKPOINT = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-patch-recovery/24/models/best_checkpoint.pth"
 # Specify the type of model to be initialized, must match the model type in the checkpoint
 # Can be:
 # - PanguPowerPatchRecovery: Replaces the patch recovery layer of pangu with a new convolution that aims to predict power
 # - PanguPowerPatchRecoveryUpsample: Same as PanguPowerPatchRecovery but upsample layer weights are unfrozen
 # - PanguPowerConv: Adds convolutional layers to the output of pangu to use pangus output to predict power
 # - PanguPowerConvSigmoid: Same as PanguPowerConv but with a sigmoid activation function at the end
-__C.POWER.MODEL_TYPE = "PanguPowerConv"
+__C.POWER.MODEL_TYPE = "PanguPowerPatchRecovery"
 
 
 # ***** LORA *****
 # Contains hyperparameters for LORA. Works best with MODEL_TYPE="PanguPowerPatchRecovery".
-__C.POWER.LORA = False  # Whether to use LORA. If POWER.USE_CHECKPOINT == True, the checkpoint must have been trained with LORA, too.
+__C.POWER.LORA = True  # Whether to use LORA. If POWER.USE_CHECKPOINT == True, the checkpoint must have been trained with LORA, too.
 
 __C.LORA = ConfigNamespace()
-__C.LORA.R = 16
-__C.LORA.LORA_ALPHA = 32
+__C.LORA.R = 1
+__C.LORA.LORA_ALPHA = 2
 __C.LORA.LORA_DROPOUT = 0.1
 
 
@@ -145,10 +147,10 @@ __C.LORA.LORA_DROPOUT = 0.1
 # Contains hyperparameters for PanguPowerConv
 __C.POWERCONV = ConfigNamespace()
 __C.POWERCONV.IN_CHANNELS = 28
-__C.POWERCONV.OUT_CHANNELS = [4, 1]
-__C.POWERCONV.KERNEL_SIZE = 1
+__C.POWERCONV.OUT_CHANNELS = [64, 128, 64, 1]
+__C.POWERCONV.KERNEL_SIZE = 3
 __C.POWERCONV.STRIDE = 1
-__C.POWERCONV.PADDING = 0
+__C.POWERCONV.PADDING = 1
 # First convolutional layer may have different kernel size and padding
 __C.POWERCONV.KERNEL_SIZE_FIRST = __C.POWERCONV.KERNEL_SIZE
 __C.POWERCONV.PADDING_FIRST = __C.POWERCONV.PADDING

@@ -90,6 +90,7 @@ def load_model(device: torch.device) -> torch.nn.Module:
     elif model_type == "PanguPowerPatchRecoveryUpsample":
         model = PanguPowerPatchRecovery(device=device).to(device)
         # Finetune last two layers (output_power_layer and upsample)
+        # this probably does not work as intended by him, because the set_requires_grad function is not called 2 times, resetting the first layer
         req_grad_layers = ["_output_power_layer", "upsample"]
 
     elif model_type == "PanguPowerConv":
@@ -132,27 +133,34 @@ def load_model(device: torch.device) -> torch.nn.Module:
 
     return model
 
+def ddp_setup():
+    try:
+        rank = int(os.environ["RANK"])
+        world_size = int(os.environ["WORLD_SIZE"])
+        local_rank = int(os.environ["LOCAL_RANK"])
+    except KeyError:
+        raise RuntimeError(
+            "Distributed environment variables not found. "
+            "Did you forget to run with `torchrun`?"
+        )
 
-def ddp_setup(
-    rank: int, world_size: int, master_port: str, gpu_list: List[int]
-) -> None:
-    """Initializes the process group and sets the device for DDP
+    master_addr = os.environ.get("MASTER_ADDR", "unknown")
+    master_port = os.environ.get("MASTER_PORT", "unknown")
 
-    Parameters
-    ----------
-        rank: int
-            Unique identifier of each process
-        world_size: int
-            Total number of processes
-        master_port: str
-            Port number for the master node in the distributed setup
-        gpu_list: List[int]
-            List of GPUs to use
-    """
-    os.environ["MASTER_ADDR"] = os.environ["HOSTNAME"]
-    os.environ["MASTER_PORT"] = master_port
-    torch.cuda.set_device(gpu_list[rank])
-    init_process_group(backend="nccl", rank=rank, world_size=world_size)
+    print(f"[Rank {rank}] Local Rank: {local_rank}, Master: {master_addr}:{master_port}, World Size: {world_size}")
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is not available. This script requires at least one GPU.")
+
+    if local_rank >= torch.cuda.device_count():
+        raise RuntimeError(
+            f"Local rank {local_rank} is invalid. Available GPUs: {torch.cuda.device_count()}"
+        )
+
+
+    torch.cuda.set_device(local_rank)
+    init_process_group("nccl")
+    return rank, world_size, local_rank
 
 
 def create_dataloader(
@@ -274,54 +282,8 @@ def setup_logger(type_net: str, horizon: int, output_path: str) -> logging.Logge
     logger = logging.getLogger(logger_name)
     return logger
 
-
-def _get_device(rank: int, gpu_list: List[int]) -> torch.device:
-    """Get the appropriate device (GPU or CPU) for the given rank.
-    This function checks if CUDA is available and returns the corresponding
-    GPU device based on the provided rank and GPU list. If CUDA is not available,
-    it defaults to returning the CPU device.
-
-    Parameters
-    ----------
-    rank : int
-        The rank of the current process in the distributed setup.
-    gpu_list : List[int]
-        List of GPUs to use.
-
-    Returns
-    -------
-    torch.device
-        The appropriate device (GPU or CPU) for the given rank.
-    """
-
-    if torch.cuda.is_available():
-        return torch.device(f"cuda:{gpu_list[rank]}")
-    return torch.device("cpu")
-
-
-def _assert_gpu_list(gpu_list: List[int], dist: bool) -> None:
-    """Asserts that the provided GPU list is valid based on the distributed training setting.
-
-    Parameters
-    ----------
-    gpu_list : List[int]
-        List of GPUs to use.
-    dist : bool
-        Whether distributed training is enabled.
-    """
-    assert len(gpu_list) > 0, "Please specify at least one GPU"
-    if dist:
-        assert (
-            len(gpu_list) > 1
-        ), "When distributed training is enabled, please specify at least two GPUs."
-    else:
-        assert (
-            len(gpu_list) == 1
-        ), "When distributed training is disabled, please specify exactly one GPU. If you want to use CPU, don't specify any GPU."
-
-
 def main(
-    rank: int, args: argparse.Namespace, world_size: int, master_port: str
+    rank: int, args: argparse.Namespace, local_rank: str
 ) -> None:
     """Main function to set up and run the fine-tuning process for the energy dataset.
 
@@ -333,30 +295,26 @@ def main(
         Command-line arguments containing configuration parameters.
     world_size : int
         Total number of processes participating in the distributed training.
-    master_port : str
-        Port number for the master node in the distributed setup.
 
     Returns
     -------
     None
     """
-
-    _assert_gpu_list(args.gpu_list, args.dist)
-
-    ddp_setup(rank, world_size, master_port, args.gpu_list)
-
-    print(f"Rank: {rank}, World Size: {world_size}")
-
+    
     output_path = os.path.join(cfg.PG_OUT_PATH, args.type_net, str(cfg.PG.HORIZON))
-    utils.mkdirs(output_path)
-
-    writer = setup_writer(output_path)
-    logger = setup_logger(args.type_net, cfg.PG.HORIZON, output_path)
-
-    device = _get_device(rank, args.gpu_list)
 
     if rank == 0:
+        utils.mkdirs(output_path)
+        writer = setup_writer(output_path)
+        logger = setup_logger(args.type_net, cfg.PG.HORIZON, output_path)
         logger.info(f"Start finetuning {args.type_net} on energy dataset")
+    else:
+        writer = None
+        logger = None
+
+    device = torch.device(f"cuda:{local_rank}")
+    torch.cuda.set_device(device)
+
 
     train_dataloader = create_dataloader(
         cfg.PG.TRAIN.START_TIME,
@@ -374,9 +332,11 @@ def main(
         False,
     )
 
-    model = load_model(device)
-    model = DDP(model, device_ids=[device])
 
+    model = load_model(device)
+    if args.dist:
+        model = DDP(model, device_ids=[local_rank])
+        
     # If static graph is not set, LoRA returns errors.
     if cfg.POWER.LORA:
         model._set_static_graph()
@@ -408,7 +368,8 @@ def main(
             print(f"Step: {epoch}")
             lr_scheduler.step(epoch)
 
-    model = train(
+    try:
+        model = train(
         model,
         train_loader=train_dataloader,
         val_loader=val_dataloader,
@@ -421,17 +382,19 @@ def main(
         rank=rank,
         device=device,
     )
+    finally: 
+        destroy_process_group()
 
-    destroy_process_group()
 
-
-def test_best_model(args: argparse.Namespace) -> None:
+def test_best_model(args: argparse.Namespace, local_rank: str) -> None:
     """Tests the best model (model that has the lowest validation loss) on the test dataset.
 
     Parameters
     ----------
     args : argparse.Namespace
         The arguments containing the configuration for testing the model. Is called after training.
+    local_rank : str
+        The local rank of the current process in the distributed setup.
 
     Returns
     -------
@@ -441,7 +404,7 @@ def test_best_model(args: argparse.Namespace) -> None:
     utils.mkdirs(output_path)
     logger = setup_logger(args.type_net.split("/")[-1], cfg.PG.HORIZON, output_path)
     logger.info(f"Begin testing: {args.type_net}")
-    device = _get_device(0, args.gpu_list)
+    device = torch.device(f"cuda:{local_rank}")
 
     best_model = torch.load(
         os.path.join(output_path, "models/best_model.pth"),
@@ -482,13 +445,15 @@ def set_model_device_recursively(module: nn.Module, device: torch.device) -> Non
         set_model_device_recursively(child, device)
 
 
-def test_baselines(args: Namespace, baseline_type: str) -> None:
+def test_baselines(args: Namespace, local_rank: str, baseline_type: str) -> None:
     """Test the performance of baseline models.
 
     Parameters
     ----------
     args : Namespace
         Contains passed arguments when starting the script.
+    local_rank : str
+        The local rank of the current process in the distributed setup.
     baseline_type : str
         Specifies the type of baseline prediction, can be "formula", "persistence" or "mean".
 
@@ -500,7 +465,7 @@ def test_baselines(args: Namespace, baseline_type: str) -> None:
     utils.mkdirs(output_path)
     logger = setup_logger(args.type_net, cfg.PG.HORIZON, output_path)
     logger.info("Begin testing...")
-    device = _get_device(0, args.gpu_list)
+    device = torch.device(f"cuda:{local_rank}")
 
     test_dataloader = create_dataloader(
         cfg.PG.TEST.START_TIME,
