@@ -44,7 +44,7 @@ Follow these steps to set up the environment:
    ```sh
    pip install --force-reinstall -v "torch==2.5.0+rocm6.2" "torchaudio==2.5.0+rocm6.2" "torchvision==0.20.0+rocm6.2" --index-url https://download.pytorch.org/whl/rocm6.2
    ```
-8. Run ```start_finetune_power.py```
+8. Use something along the lines of ```torchrun --nproc_per_node=4 ~/pangu-power-uncertainty/start_finetune_power.py --dist``` depending on the node you are on. 
 
 Your environment should now be ready to run Pangu-PyTorch with ROCm support.
 
