@@ -9,10 +9,8 @@ cfg = __C
 __C.ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 __C.GLOBAL = ConfigNamespace()
-__C.GLOBAL.DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-__C.GLOBAL.BATCH_SIZE = 1
 
-for dirs in [__C.ROOT_DIR, "your_path"]:
+for dirs in [__C.ROOT_DIR, "/home/hk-project-ftp/ls4711/pangu-power-uncertainty"]:
     if os.path.exists(dirs):
         __C.GLOBAL.PATH = dirs
 assert __C.GLOBAL.PATH is not None
@@ -93,8 +91,7 @@ __C.PG.VAL.USE_LSM = __C.PG.USE_LSM
 __C.PG.TEST = ConfigNamespace()
 __C.PG.TEST.START_TIME = "20180101"
 __C.PG.TEST.END_TIME = "20181231"
-# __C.PG.TEST.END_TIME = "20180218" # Use shorter time period just to recreate visualizations
-__C.PG.TEST.FREQUENCY = "48h" # if set to 24h, there will be an error, which is likely because the testset in the om1434 folder is not complete
+__C.PG.TEST.FREQUENCY = "48h" 
 __C.PG.TEST.BATCH_SIZE = 1
 __C.PG.TEST.USE_LSM = __C.PG.USE_LSM
 
