@@ -1,190 +1,160 @@
-# Purpose: Run EasyUQ on the data-driven model output.
-# The method is trained and evaluated per grid point, variable, lead time.
-# Authors: Christopher Bülte
 
+"""Simple runner for the EasyUQ method on power forecasts.
+ 
+This version expects forecasts and targets stored as Zarr files produced by
+``inference.py``. It fits EasyUQ on a single grid point and plots the resulting
+quantile estimates.
+"""
+
+from __future__ import annotations
+
+import argparse
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import xarray as xr
 from isodisreg import idr
-import multiprocessing as mp
-from itertools import product
-import time
-import h5py
-import sys
-import os
-sys.path.insert(1, os.path.join(sys.path[0], ".."))
-from utils.utils import load_prediction, load_truth, get_normalization, get_shapes
+from pangu_power.era5_data.config import cfg
+from pangu_power.era5_data.utils_data import loadLandSeaMask
+from tqdm import tqdm
 
 
-def load_training_data(
-    years: list, step: int, var: int, normalize: bool = False, path: str = ""
-) -> xr.DataArray:
-    """Loads the training data for a list of years, lead time and variable.
-    Args:
-        years (list): List of training years.
-        step (int): Forecast lead time.
-        var (int): Variable index.
-        normalize (bool, optional): Whether data needs to be renormalized. Defaults to False.
-    Returns:
-        xr.DataArray: Training data.
-    """
-    training_data = xr.concat(
-        [
-            load_prediction(year, ensemble=False, path = path).isel(var=var, lead_time=step)
-            for year in years
-        ],
-        dim="ics",
-    )
-    if normalize:
-        mean, std = get_normalization()
-        training_data = training_data * std[var] + mean[var]
-    return training_data
-
-
-def load_training_truth(
-    years: list, step: int, var: int, normalize: bool = False, ifs:bool = False,
-) -> xr.DataArray:
-    """Loads the training target for a list of years, lead time and variable.
+def load_zarr_data(path: str) -> tuple[np.ndarray, np.ndarray]:
+    """Load forecast and target data from a Zarr file and return them as NumPy arrays.
 
     Args:
-        years (list): List of training years.
-        step (int): Forecast lead time.
-        var (int): Variable index.
-        normalize (bool, optional): Whether data needs to be renormalized. Defaults to False.
+        path (str): Path to the Zarr dataset.
 
     Returns:
-        xr.DataArray: Training target.
+        tuple[np.ndarray, np.ndarray]: Forecast and target arrays with shape (time, lat, lon).
     """
-    training_truth = xr.concat(
-        [load_truth(year, ifs = ifs).isel(var=var, lead_time=step) for year in years], dim="ics"
-    )
-    if normalize:
-        mean, std = get_normalization()
-        training_truth = training_truth * std[var] + mean[var]
-    return training_truth
-
+    ds = xr.open_zarr(path)
     
-def get_expected_value(prediction, q_steps = 0.0001):
-    quantiles = np.arange(q_steps, 1, q_steps)
-    quantile_pred = prediction.qpred(quantiles = quantiles)
-    expected_value = (quantile_pred*q_steps).sum(axis = 1)
-    return expected_value    
+    if "forecast" not in ds or "target" not in ds:
+        raise ValueError(f"Missing 'forecast' or 'target' in dataset at {path}")
+
+    forecasts = ds["forecast"].values  # (time, lat, lon)
+    targets = ds["target"].values      # (time, lat, lon)
+
+    if forecasts.shape != targets.shape:
+        raise ValueError("Forecast and target arrays must have the same shape")
+
+    return forecasts, targets
 
 
-def get_standard_deviation(prediction, exp, q_steps = 0.0001):
-    quantiles = np.arange(q_steps, 1, q_steps)
-    quantile_pred = prediction.qpred(quantiles = quantiles)
-    sd = np.sqrt(np.sum(np.power(quantile_pred - np.expand_dims(exp, axis = 1),2)*q_steps, axis = 1))
-    return sd
-
-
-def run_easy_uq(y_train:np.ndarray, x_train:np.ndarray, y_test:np.ndarray, x_test:np.ndarray, lat:int, lon:int)-> tuple:
-    """ Trains the EasyUQ model and evaluates it on the test data, returning the expected value, standard deviation and CRPS.
+def run_easyuq_on_lsm_grid(
+    forecasts: np.ndarray,
+    targets: np.ndarray,
+    lsm: xr.DataArray,
+    split_idx: int,
+    quantiles: np.ndarray = np.linspace(0.1, 0.9, 9),
+) -> dict:
+    """
+    Run EasyUQ on all grid points where the land-sea mask (LSM) is 1.
+    Returns a dictionary mapping (lat_idx, lon_idx) to quantile predictions.
 
     Args:
-        y_train (np.ndarray): Training target.
-        x_train (np.ndarray): Training data.
-        y_test (np.ndarray): Evaluation target.
-        x_test (np.ndarray): Evaluation data.
-        lat (int): Latitude index.
-        lon (int): Longitude index.
+        forecasts (np.ndarray): Forecast data with shape (time, lat, lon).
+        targets (np.ndarray): Target data with shape (time, lat, lon).
+        lsm (xr.DataArray): Land-sea mask with 1 = sea, 0 = land, NaN = outside Europe.
+        split_idx (int): Index to split data into training and testing sets.
+        quantiles (np.ndarray): Quantile levels for prediction.
 
     Returns:
-        tuple: Tuple containing the expected value, standard deviation, crps, latitude and longitude.
+        dict: {(lat_idx, lon_idx): np.ndarray of quantile predictions}
     """
-    # Run idr
-    fitted_idr = idr(y_train, pd.DataFrame(x_train.to_numpy()))
-    preds_test = fitted_idr.predict(pd.DataFrame(x_test.to_numpy()))
-    # Expected value
-    exp = get_expected_value(preds_test, q_steps = 0.0001)
-    # Standard deviation
-    sd = get_standard_deviation(preds_test, exp, q_steps = 0.0001)
-    # CRPS
-    crps = np.array(preds_test.crps(y_test))
-    return (exp, sd, crps, lat, lon)
+    results = {}
+    failed = []
 
+    for lat_idx in tqdm(range(lsm.shape[0]), desc="Latitudes"):
+        for lon_idx in range(lsm.shape[1]):
+            if lsm[lat_idx, lon_idx] != 1:
+                continue
 
-def collect_result(result: tuple) -> None:
-    """Collects the results from the multiprocessing pool and stores them in the results array.
-    Args:
-        result (tuple): Tuple containing the results, latitude and longitude.
+            x = forecasts[:, lat_idx, lon_idx]
+            y = targets[:, lat_idx, lon_idx]
+
+            x_train = x[:split_idx]
+            y_train = y[:split_idx]
+            x_test = x[split_idx:]
+
+            try:
+                model = idr(y_train, pd.DataFrame(x_train))
+                pred = model.predict(pd.DataFrame(x_test))
+                q_pred = pred.qpred(quantiles=quantiles)
+                results[(lat_idx, lon_idx)] = q_pred
+            except Exception as e:
+                failed.append((lat_idx, lon_idx))
+                continue
+    print(f"Failed at {len(failed)} grid points")
+
+    return results
+
+def load_lsm_for_easyuq(device: str = "cpu") -> np.ndarray:
     """
-    global results
-    exp, sd, crps, lat, lon = result
-    results[0, :, lat, lon] = exp
-    results[1, :, lat, lon] = sd
-    results[2, :, lat, lon] = crps
+    Loads the land-sea mask used during inference, flipped and filled exactly as needed.
+    Returns a 2D NumPy array [lat, lon] with values 1 (sea), 0 (land).
+    """
+    mask_tensor = loadLandSeaMask(
+        device=device,
+        mask_type="sea",
+        fill_value=0, 
+    )
+    return mask_tensor[0].cpu().numpy()  # remove batch dim, convert to NumPy
 
+def example_gridpoint_visualization(
+    forecasts: np.ndarray,
+    targets: np.ndarray,
+    q_pred: np.ndarray,
+    lat_idx: int,
+    lon_idx: int,
+    split_idx: int,
+) -> None:
+    plt.figure(figsize=(10, 5))
+    t = np.arange(split_idx, split_idx + len(targets[split_idx:, lat_idx, lon_idx]))
+    plt.plot(t, targets[split_idx:, lat_idx, lon_idx], label="True (Test)", color="black")
+    plt.plot(t, forecasts[split_idx:, lat_idx, lon_idx], label="Forecast", color="blue")
+    plt.plot(t, q_pred[:, 4], label="Median", color="orange")
+    plt.fill_between(t, q_pred[:, 0], q_pred[:, 8], color="orange", alpha=0.3, label="80% CI")
+    plt.title(f"EasyUQ on Grid Point ({lat_idx}, {lon_idx}) — Test Forecast")
+    plt.xlabel("Timestep")
+    plt.ylabel("Power")
+    plt.legend()
+    plt.tight_layout()
+    plt.show()
+    plt.savefig(f"uq_plot_lat{lat_idx}_lon{lon_idx}.png")
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--zarr_dir",
+        type=str,
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/forecasts_lsm_lora.zarr",
+        help="Directory containing forecast zarr files",
+    )
+    parser.add_argument("--lat_idx", type=int, default=70)
+    parser.add_argument("--lon_idx", type=int, default=0)
+    parser.add_argument("--split_idx", type=int, default=150)
+    parser.add_argument("--lsm_path", type=str, default=cfg.LSM_PATH, help="Optional: Path to land-sea mask zarr")
+
+    args = parser.parse_args()
+    # ToDo: later increase to the real dataset, for now just use the first 20 forecasts and targets
+    forecasts, targets = load_zarr_data(args.zarr_dir)
+    forecasts = forecasts[:20]
+    targets = targets[:20]
+            
+    lsm = load_lsm_for_easyuq(device="cpu")  # shape [721, 1440]
+    q_pred = run_easyuq_on_lsm_grid(
+        forecasts, targets, lsm, split_idx=args.split_idx
+    )
+    print("quantile predictions:", q_pred)
+    print(q_pred[(args.lat_idx, args.lon_idx)])
+    example_gridpoint_visualization(
+        forecasts, targets, q_pred, args.lat_idx, args.lon_idx, args.split_idx
+    )
 
 if __name__ == "__main__":
-    # Parameters
-    ifs = True # For filtering wrong values in ifs forecast
-    years = [2018, 2019, 2020, 2021]
-    mean, std = get_normalization()
-    n_ics, length, n_var, lat_range, lon_range = get_shapes(year = 2022)
-    # Get grid of lat,lon
-    lat_lon_comb = [
-        element for element in product(np.arange(lat_range), np.arange(lon_range))
-    ]
+    main()
 
-    # Define Number of processes to take place
-    print(f"Number of cores: {len(os.sched_getaffinity(0))}")
-    n_proc = len(os.sched_getaffinity(0))
-
-    # Load truth and evaluation data
-    data_path = "../mean/"
-    truth = load_truth(year = 2022)
-    evaluation_data = load_prediction(year = 2022, ensemble=False, path = data_path)
-
-    # Create file
-    output_path = "../results/ifs/"
-    filename = "ifs_eq.h5"
-    f = h5py.File(output_path + filename, "a")
-    try:
-        crps_eq = f["eq"]
-    except:
-        crps_eq = f.create_dataset(
-            name="eq",
-            shape=(3, n_ics, length, n_var, lat_range, lon_range),
-            dtype=np.float32,
-        )
-        
-    # Run loop across lead times and variables    
-    for var in range(n_var):
-        for step in range(1, length):        
-            print(f"Running combination {var},{step}")
-            # Create results array for asynch computing
-            results = np.zeros(shape=(3, n_ics, lat_range, lon_range))
-            t1 = time.time()
-
-            # Create train and test data
-            x_train = load_training_data(years, step, var, normalize=False, path = data_path)
-            y_train = load_training_truth(years, step, var, normalize=True, ifs = True)
-
-            # Validation data
-            y_val = truth.isel(lead_time=step, var=var) * std[var] + mean[var]
-            x_val = evaluation_data.isel(lead_time=step, var=var)
-
-            # Run multiprocessing
-            pool = mp.Pool(n_proc)
-            for lat, lon in lat_lon_comb:
-                pool.apply_async(
-                    run_easy_uq,
-                    args=(
-                        y_train[:, lat, lon],
-                        x_train[:, lat, lon],
-                        y_val[:, lat, lon],
-                        x_val[:, lat, lon],
-                        lat,
-                        lon,
-                    ),
-                    callback=collect_result,
-                )
-            pool.close()
-            pool.join()
-            t2 = time.time()
-            crps_eq[:, :, step, var] = results
-            print(f"Elapsed time for combination {var},{step}: {t2-t1}")
-            print(np.mean(results[2]))
-    f.close()
-    print("File closed")
+ 

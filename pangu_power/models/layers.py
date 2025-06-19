@@ -325,7 +325,7 @@ class EarthSpecificBlock(nn.Module):
             """
       To do: generate mask
       """
-            mask = self.gen_mask(x)
+            mask = self.gen_mask(x).to(x.device)
             # mask = None
 
         else:
