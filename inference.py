@@ -3,28 +3,47 @@ import os
 import torch
 from pangu_power.era5_data import utils, utils_data
 from pangu_power.era5_data.config import cfg
-from pangu_power.finetune.finetune_power import set_model_device_recursively, create_dataloader
+from pangu_power.finetune.finetune_power import create_dataloader
 from pangu_power.models.train_power import model_inference_power, calculate_loss, load_land_sea_mask
 import xarray as xr
 import numpy as np
 from datetime import datetime
 import torch.nn as nn
+from pangu_power.finetune.finetune_power import ddp_setup
+from torch.distributed import destroy_process_group
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-lora/24/models/best_model.pth", help="Path to saved model checkpoint")
-    parser.add_argument("--output_dir", type=str, default="./forecast_output_lsm_lora", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=180, help="Number of batches to process")
+    parser.add_argument("--output_dir", type=str, default="./forecast_output", help="Directory to save outputs")
+    parser.add_argument("--num_batches", type=int, default=5, help="Number of batches to process")
+    parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     args = parser.parse_args()
 
-    # Setup
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    try:
+        if args.dist:
+            rank, world_size, local_rank = ddp_setup()
+        else:
+            rank = 0
+            world_size = 1
+            local_rank = 0
+    except RuntimeError as e:
+        print(f"Distributed setup failed: {e}")
+        exit(1)
+
+    device = torch.device(f"cuda:{local_rank}")
+    torch.cuda.set_device(device)
+
+
     model = torch.load(args.model_path, map_location=device)
     model.to(device)
     model.eval()
-    set_model_device_recursively(model, device)
+    if rank == 0:
+        utils.mkdirs(args.output_dir)
 
-    utils.mkdirs(args.output_dir)
+    # Sync before all processes start
+    if args.dist:
+        torch.distributed.barrier()
 
     # Load data + constants
     test_loader = create_dataloader(
@@ -37,7 +56,7 @@ if __name__ == "__main__":
 
     aux_constants = utils_data.loadAllConstants(device=device)
 
-    # Collect batch results
+    # Output collection
     forecast_list = []
     target_list = []
     timestamp_list = []
@@ -67,46 +86,44 @@ if __name__ == "__main__":
 
         forecast_np = forecast.squeeze().detach().cpu().numpy()
         target_np = target_power.squeeze().detach().cpu().numpy()
-        print(target_np[:, :][target_np[:, :] != 0])
 
-        timestamp = periods[1][0]  # string
-
+        timestamp = periods[1][0]
         forecast_list.append(forecast_np)
         target_list.append(target_np)
-        timestamp_list.append(
-            np.datetime64(datetime.strptime(timestamp, "%Y%m%d%H"))
-        )
+        timestamp_list.append(np.datetime64(datetime.strptime(timestamp, "%Y%m%d%H")))
 
         loss = calculate_loss(forecast, target_power, nn.L1Loss(), lsm_expanded)
-        print(f"Loss in batch {batch_id}: {loss.item()}")
+        print(f"[RANK {rank}] Batch {batch_id} loss: {loss.item()}")
         loss_list.append(loss.item())
 
-    # print the loss of the model over the test data set average over all batches
-    print(f"Loss over all batches: {np.mean(loss_list)}")
+    # Gather or save only from rank 0
+    if rank == 0:
+        print(f"Loss over all batches: {np.mean(loss_list)}")
 
-    #  Convert lists to array
-    forecast_arr = np.stack(forecast_list)  # (N, 721, 1440)
-    target_arr = np.stack(target_list)
-    time_arr = np.array(timestamp_list)
+        forecast_arr = np.stack(forecast_list)
+        target_arr = np.stack(target_list)
+        time_arr = np.array(timestamp_list)
 
-    lat = test_loader.dataset.era5_surface["latitude"].values
-    lon = test_loader.dataset.era5_surface["longitude"].values
+        lat = test_loader.dataset.era5_surface["latitude"].values
+        lon = test_loader.dataset.era5_surface["longitude"].values
 
-    ds = xr.Dataset(
-        {
-            "forecast": (["time", "lat", "lon"], forecast_arr),
-            "target": (["time", "lat", "lon"], target_arr),
-        },
-        coords={
-            "time": time_arr,
-            "lat": lat,
-            "lon": lon,
-        }
-    )
+        ds = xr.Dataset(
+            {
+                "forecast": (["time", "lat", "lon"], forecast_arr),
+                "target": (["time", "lat", "lon"], target_arr),
+            },
+            coords={"time": time_arr, "lat": lat, "lon": lon},
+        )
 
-    # Save to Zarr file
-    out_path = os.path.join(args.output_dir, "forecasts.zarr")
-    ds.to_zarr(out_path, mode="w")
-    print(f"Saved Zarr to {out_path}")
+        out_path = os.path.join(args.output_dir, "Test_Batches.zarr")
+        ds.to_zarr(out_path, mode="w")
+        print(f"Saved Zarr to {out_path}")
+    else:
+        print(f"[RANK {rank}] Finished without saving.")
 
-    print("Inference complete.")
+    if args.dist:
+        torch.distributed.barrier()
+
+    print(f"[RANK {rank}] Inference complete.")
+    if args.dist:
+        destroy_process_group()
