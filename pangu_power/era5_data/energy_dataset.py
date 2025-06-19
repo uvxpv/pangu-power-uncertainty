@@ -30,11 +30,22 @@ class EnergyDataset(Dataset):
         self.era5_upper, self.era5_surface = self._get_era5_data(filepath_era5)
         self.power = self._load_power_data(filepath_power)
 
-        # Generate list of datetime keys based on the specified range and frequency
-        self.keys = list(pd.date_range(start=startDate, end=endDate, freq=freq))
+        # Generate the desired timespan
+        all_times = pd.date_range(start=startDate, end=endDate, freq=freq)
 
-        # Calculate the length of the dataset
-        self.length = len(self.keys) - horizon // 12 - 1
+        # Grab the actual time axes from the 2 Zarrs
+        era5_times  = pd.to_datetime(self.era5_surface["time"].values)
+        power_times = pd.to_datetime(self.power["time"].values)
+
+        # Only keep timestamps present in both ERA5 & power stores
+        valid_times = sorted(
+            set(all_times).intersection(era5_times).intersection(power_times)
+        )
+        if len(valid_times)==0:
+            raise RuntimeError(f"No overlapping times between {startDate}–{endDate} in ERA5 vs. power Zarrs.")
+
+        self.keys = valid_times
+        self.length  = len(self.keys) - horizon
         self.horizon = horizon
 
         # Set the random seed for reproducibility
