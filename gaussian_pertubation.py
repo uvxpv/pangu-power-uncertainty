@@ -3,13 +3,12 @@ import os
 import torch
 from pangu_power.era5_data import utils, utils_data
 from pangu_power.era5_data.config import cfg
-from pangu_power.finetune.finetune_power import create_dataloader
+from pangu_power.finetune.finetune_power import create_dataloader, ddp_setup
 from pangu_power.models.train_power import model_inference_power, calculate_loss, load_land_sea_mask
 import xarray as xr
 import numpy as np
 from datetime import datetime
 import torch.nn as nn
-from pangu_power.finetune.finetune_power import ddp_setup
 from torch.distributed import destroy_process_group
 from torch.nn.parallel import DistributedDataParallel as DDP
 import time
