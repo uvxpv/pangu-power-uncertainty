@@ -1,4 +1,3 @@
-
 """Simple runner for the EasyUQ method on power forecasts.
  
 This version expects forecasts and targets stored as Zarr files produced by
@@ -9,6 +8,7 @@ quantile estimates.
 from __future__ import annotations
 
 import argparse
+import os
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,30 +18,9 @@ from isodisreg import idr
 from pangu_power.era5_data.config import cfg
 from pangu_power.era5_data.utils_data import loadLandSeaMask
 from tqdm import tqdm
-
-
-def load_zarr_data(path: str) -> tuple[np.ndarray, np.ndarray]:
-    """Load forecast and target data from a Zarr file and return them as NumPy arrays.
-
-    Args:
-        path (str): Path to the Zarr dataset.
-
-    Returns:
-        tuple[np.ndarray, np.ndarray]: Forecast and target arrays with shape (time, lat, lon).
-    """
-    ds = xr.open_zarr(path)
-    
-    if "forecast" not in ds or "target" not in ds:
-        raise ValueError(f"Missing 'forecast' or 'target' in dataset at {path}")
-
-    forecasts = ds["forecast"].values  # (time, lat, lon)
-    targets = ds["target"].values      # (time, lat, lon)
-
-    if forecasts.shape != targets.shape:
-        raise ValueError("Forecast and target arrays must have the same shape")
-
-    return forecasts, targets
-
+import multiprocessing as mp
+import zarr
+import time
 
 def run_easyuq_on_lsm_grid(
     forecasts: np.ndarray,
@@ -91,18 +70,6 @@ def run_easyuq_on_lsm_grid(
 
     return results
 
-def load_lsm_for_easyuq(device: str = "cpu") -> np.ndarray:
-    """
-    Loads the land-sea mask used during inference, flipped and filled exactly as needed.
-    Returns a 2D NumPy array [lat, lon] with values 1 (sea), 0 (land).
-    """
-    mask_tensor = loadLandSeaMask(
-        device=device,
-        mask_type="sea",
-        fill_value=0, 
-    )
-    return mask_tensor[0].cpu().numpy()  # remove batch dim, convert to NumPy
-
 def example_gridpoint_visualization(
     forecasts: np.ndarray,
     targets: np.ndarray,
@@ -125,36 +92,206 @@ def example_gridpoint_visualization(
     plt.show()
     plt.savefig(f"uq_plot_lat{lat_idx}_lon{lon_idx}.png")
 
-def main() -> None:
+def load_zarr_data(path: str) -> tuple[np.ndarray, np.ndarray]:
+    """Load forecast and target data from a Zarr file and return them as NumPy arrays.
+
+    Args:
+        path (str): Path to the Zarr dataset.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: Forecast and target arrays with shape (time, lat, lon).
+    """
+    ds = xr.open_zarr(path)
+
+    if "forecast" not in ds or "target" not in ds:
+        raise ValueError(f"Missing 'forecast' or 'target' in dataset at {path}")
+
+    forecasts = ds["forecast"].values  # (time, lat, lon)
+    targets = ds["target"].values      # (time, lat, lon)
+
+    if forecasts.shape != targets.shape:
+        raise ValueError("Forecast and target arrays must have the same shape")
+
+    return forecasts, targets
+
+
+def run_easyuq_gridwise(
+    forecasts: np.ndarray,
+    targets: np.ndarray,
+    lat_idx: int,
+    lon_idx: int,
+    split_idx: int,
+    q_steps: float = 0.001,
+) -> tuple:
+    """
+    Run EasyUQ on all grid points where the land-sea mask (LSM) is 1.
+    Returns a dictionary mapping (lat_idx, lon_idx) to quantile predictions.
+
+    Args:
+        forecasts (np.ndarray): Forecast data with shape (time, lat, lon).
+        targets (np.ndarray): Target data with shape (time, lat, lon).
+        lsm (xr.DataArray): Land-sea mask with 1 = sea, 0 = land, NaN = outside Europe.
+        split_idx (int): Index to split data into training and testing sets.
+        quantiles (np.ndarray): Quantile levels for prediction.
+
+    Returns:
+        dict: {(lat_idx, lon_idx): np.ndarray of quantile predictions}
+    """
+    x = forecasts[:, lat_idx, lon_idx]
+    y = targets[:, lat_idx, lon_idx]
+
+    x_train = x[:split_idx]
+    y_train = y[:split_idx]
+    y_test = y[split_idx:]
+    x_test = x[split_idx:]
+    global count
+    count += 1
+
+    try:
+        if np.all(y_train == y_train[0]):
+            print(f"Skipping grid point ({lat_idx}, {lon_idx}) due to constant target values.", y_train)
+            return None
+        model = idr(y_train, pd.DataFrame(x_train))
+        pred = model.predict(pd.DataFrame(x_test))
+        exp = get_expected_value(pred, q_steps)
+        sd = get_standard_deviation(pred, exp, q_steps)
+        crps = np.array(pred.crps(y_test))
+        print(f"Successfully ran EasyUQ on grid point ({lat_idx}, {lon_idx}), {count} / {number_of_grid_points} grid points processed")
+        return exp.astype(np.float32), sd.astype(np.float32), crps.astype(np.float32), lat_idx, lon_idx
+    except Exception as e:
+        print(f"Error at grid point ({lat_idx}, {lon_idx}): {e}")
+
+    return None
+
+def load_lsm_for_easyuq(device: str = "cpu") -> np.ndarray:
+    """
+    Loads the land-sea mask used during inference, flipped and filled exactly as needed.
+    Returns a 2D NumPy array [lat, lon] with values 1 (sea), 0 (land).
+    """
+    mask_tensor = loadLandSeaMask(
+        device=device,
+        mask_type="sea",
+        fill_value=0, 
+    )
+    return mask_tensor[0].cpu().numpy()  # remove batch dim, conv
+
+def get_valid_lsm_indices(lsm: np.ndarray) -> list[tuple[int, int]]:
+    """Efficiently find all (lat, lon) indices where LSM == 1."""
+    return list(zip(*np.where(lsm == 1)))
+
+
+def get_expected_value(prediction, q_steps = 0.001):
+    quantiles = np.arange(q_steps, 1, q_steps)
+    quantile_pred = prediction.qpred(quantiles = quantiles)
+    expected_value = (quantile_pred*q_steps).sum(axis = 1)
+    return expected_value    
+
+
+def get_standard_deviation(prediction, exp, q_steps = 0.001):
+    quantiles = np.arange(q_steps, 1, q_steps)
+    quantile_pred = prediction.qpred(quantiles = quantiles)
+    sd = np.sqrt(np.sum(np.power(quantile_pred - np.expand_dims(exp, axis = 1),2)*q_steps, axis = 1))
+    return sd
+
+def collect_result(result: tuple) -> None:
+    """Collects the results from the multiprocessing pool and stores them in the results array.
+    Args:
+        result (tuple): Tuple containing the results, latitude and longitude.
+    """
+    global results
+    exp, sd, crps, lat, lon = result
+    expected_len = results.shape[1]
+    if exp.shape[0] != expected_len:
+        print(f"Shape mismatch at ({lat}, {lon}): got {exp.shape[0]}, expected {expected_len}")
+        return
+    results[0, :, lat, lon] = exp
+    results[1, :, lat, lon] = sd
+    results[2, :, lat, lon] = crps
+
+def worker_batch(args):
+    forecasts, targets, batch_indices, split_idx, q_steps = args
+    out = []
+    for lat, lon in batch_indices:
+        res = run_easyuq_gridwise(forecasts, targets, lat, lon, split_idx, q_steps)
+        if res is not None:
+            out.append(res)
+    return out
+
+
+if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--zarr_dir",
         type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/forecasts_lsm_lora.zarr",
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/Test_Batches.zarr",
         help="Directory containing forecast zarr files",
     )
     parser.add_argument("--lat_idx", type=int, default=70)
     parser.add_argument("--lon_idx", type=int, default=0)
-    parser.add_argument("--split_idx", type=int, default=150)
+    parser.add_argument("--split_ratio", type=float, default=0.8)
     parser.add_argument("--lsm_path", type=str, default=cfg.LSM_PATH, help="Optional: Path to land-sea mask zarr")
+    parser.add_argument("--q_steps", type=float, default=0.01, help="Quantile steps for EasyUQ")
+    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/easyuq", help="Output directory")
 
     args = parser.parse_args()
     # ToDo: later increase to the real dataset, for now just use the first 20 forecasts and targets
     forecasts, targets = load_zarr_data(args.zarr_dir)
-    forecasts = forecasts[:20]
-    targets = targets[:20]
-            
-    lsm = load_lsm_for_easyuq(device="cpu")  # shape [721, 1440]
-    q_pred = run_easyuq_on_lsm_grid(
-        forecasts, targets, lsm, split_idx=args.split_idx
-    )
-    print("quantile predictions:", q_pred)
-    print(q_pred[(args.lat_idx, args.lon_idx)])
-    example_gridpoint_visualization(
-        forecasts, targets, q_pred, args.lat_idx, args.lon_idx, args.split_idx
+    time_steps = len(forecasts)
+    forecasts = forecasts[:time_steps]
+    targets = targets[:time_steps]
+    split_idx = int(args.split_ratio * time_steps)
+    test_steps = time_steps - split_idx  
+    results = np.zeros((3, test_steps, 721, 1440), dtype=np.float32)
+    count = 0
+    t1 = time.time()
+
+
+    valid_lsm_indices = get_valid_lsm_indices(load_lsm_for_easyuq(device="cpu"))
+    number_of_grid_points = len(valid_lsm_indices)
+    print(f"Running EasyUQ on {number_of_grid_points} grid points")
+    n_proc = int(len(os.sched_getaffinity(0)))
+    print(f"Running EasyUQ on {n_proc} processes")
+
+    batches = np.array_split(valid_lsm_indices, 8)
+    print(f"Running EasyUQ on {len(batches)} batches")
+    jobs = [(forecasts, targets, batch, split_idx, args.q_steps) for batch in batches]
+
+    with mp.Pool(n_proc) as pool:
+        all_results = pool.map(worker_batch, jobs)
+
+    # flatten and fill your results array
+    for batch in all_results:
+        for exp, sd, crps, lat, lon in batch:
+            results[0, :, lat, lon] = exp
+            results[1, :, lat, lon] = sd
+            results[2, :, lat, lon] = crps
+
+    t2 = time.time()
+    print(f"Time taken: {t2 - t1} seconds")
+
+    src = xr.open_zarr(args.zarr_dir)
+    full_time = src["time"].values
+    # slice off the train part so we only keep test‐times
+    test_times = full_time[split_idx:]
+    lat = src["lat"].values
+    lon = src["lon"].values
+    src.close()
+
+    # build an xarray Dataset
+    ds_uq = xr.Dataset(
+        {
+            "uq_exp": (("time", "lat", "lon"), results[0]),
+            "uq_sd":  (("time", "lat", "lon"), results[1]),
+            "uq_crps":(("time", "lat", "lon"), results[2]),
+        },
+        coords={
+            "time": test_times,
+            "lat": lat,
+            "lon": lon,
+        }
     )
 
-if __name__ == "__main__":
-    main()
+    # write it out
+    ds_uq.to_zarr(os.path.join(args.output_dir, "easyuq_output.zarr"), mode="w", consolidated=True)
 
- 
+    print(f"✅ saved EasyUQ results to {os.path.join(args.output_dir, 'easyuq_output.zarr')}") 
