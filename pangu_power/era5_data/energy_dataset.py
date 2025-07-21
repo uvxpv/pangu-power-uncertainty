@@ -25,6 +25,16 @@ class EnergyDataset(Dataset):
             Filepath to the ERA5 dataset (zarr).
         filephath_power : str
             Filepath to the power dataset (zarr).
+        startDate : str
+            Start date for the dataset.
+        endDate : str
+            End date for the dataset.
+        freq : str
+            Frequency of the data. e.g. for "12h" you get [Timestamp('2018-01-01 00:00:00'), Timestamp('2018-01-01 12:00:00'), Timestamp('2018-01-02 00:00:00')...]
+        horizon : int (in hours)
+            Forecast horizon for the dataset. how many hours ahead you want to predict
+        seed : int
+            Random seed for reproducibility.
         """
         # Load ERA5 and power datasets
         self.era5_upper, self.era5_surface = self._get_era5_data(filepath_era5)
@@ -41,11 +51,13 @@ class EnergyDataset(Dataset):
         valid_times = sorted(
             set(all_times).intersection(era5_times).intersection(power_times)
         )
+        max_target_time = all_times[-1] - timedelta(hours=horizon)
         if len(valid_times)==0:
             raise RuntimeError(f"No overlapping times between {startDate}–{endDate} in ERA5 vs. power Zarrs.")
 
-        self.keys = valid_times
-        self.length  = len(self.keys) - horizon
+        self.keys = [t for t in valid_times if t <= max_target_time]
+
+        self.length = len(self.keys)
         self.horizon = horizon
 
         # Set the random seed for reproducibility
