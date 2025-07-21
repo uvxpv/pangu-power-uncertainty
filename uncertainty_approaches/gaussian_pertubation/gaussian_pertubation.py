@@ -49,10 +49,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-lora/24/models/best_model.pth", help="Path to saved model checkpoint")
     parser.add_argument("--output_dir", type=str, default="./ensemble_forecast_output", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=100, help="Number of batches to process")
+    parser.add_argument("--num_batches", type=int, default=91, help="Number of batches to process")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     parser.add_argument("--ensemble_size", type=int, default=50, help="Number of ensemble members")
-    parser.add_argument("--noise_scale", type=float, default=0.5, help="Scale of the noise (multiplied with per-variable std)")
+    parser.add_argument("--noise_scale", type=float, default=0.2, help="Scale of the noise (multiplied with per-variable std)")
     args = parser.parse_args()
     time_start = time.time()
     already_initialized = False
@@ -104,7 +104,7 @@ if __name__ == "__main__":
 
     # Rank 0 initializes output
     if rank == 0:
-        out_path = os.path.join(args.output_dir, f"Ensemble_Forecast_Gaussian_{args.noise_scale}.zarr")
+        out_path = os.path.join(args.output_dir, f"Gaussian_{int(time.time())}_{args.noise_scale}.zarr")
         if os.path.exists(out_path):
             print(f"Removing previous output at {out_path}")
             import shutil
@@ -144,34 +144,55 @@ if __name__ == "__main__":
         target_np = target_power.squeeze().detach().cpu().numpy()
         timestamp = periods[1][0]
         timestamp_np = np.datetime64(datetime.strptime(timestamp, "%Y%m%d%H"), 'ns')
+        timestamp_int = timestamp_np.astype('datetime64[ns]').astype('int64')
+        timestamp_tensor = torch.tensor(timestamp_int, dtype=torch.int64, device=device)
+
+        forecast_tensor = torch.stack(
+            [torch.from_numpy(f).to(device) for f in forecast_batch], dim=0
+        )    
+        target_tensor = torch.from_numpy(target_np).to(device)
+
+        gathered_forecasts = [torch.zeros_like(forecast_tensor) for _ in range(world_size)]
+        gathered_targets = [torch.zeros_like(target_tensor) for _ in range(world_size)]
+        gathered_timestamps = [torch.zeros_like(timestamp_tensor) for _ in range(world_size)]
 
         # Sync
         if args.dist:
             torch.distributed.barrier()
 
+        torch.distributed.all_gather(gathered_forecasts, forecast_tensor)
+        torch.distributed.all_gather(gathered_targets, target_tensor)
+        torch.distributed.all_gather(gathered_timestamps, timestamp_tensor)
+
         # ToDo: only saves on rank 0 currently without merging results
         # Only rank 0 writes
         if rank == 0:
-            batch_ds = xr.Dataset(
-                {
-                    "forecast": (["ensemble", "time", "lat", "lon"],
-                                np.expand_dims(np.array(forecast_batch), axis=1)),
-                    "target": (["time", "lat", "lon"],
-                            np.expand_dims(target_np, axis=0)),
-                },
-                coords={
-                    "ensemble": np.arange(args.ensemble_size),
-                    "time": np.array([timestamp_np]),
-                    "lat": lat,
-                    "lon": lon,
-                },
-            )
+            for i in range(world_size):
+                forecast_batch = gathered_forecasts[i].cpu().numpy()
+                target_np = gathered_targets[i].cpu().numpy()
+                ts = np.datetime64(int(gathered_timestamps[i].cpu().item()), 'ns')
 
-            if not already_initialized:
-                batch_ds.to_zarr(out_path, mode="w") # we overwrite files if the same output directory is used
-                already_initialized = True
-            else:
-                batch_ds.to_zarr(out_path, mode="a", append_dim="time", consolidated=True)
+                batch_ds = xr.Dataset(
+                    {
+                        "forecast": (["ensemble", "time", "lat", "lon"],
+                                    np.expand_dims(np.array(forecast_batch), axis=1)),
+                        "target": (["time", "lat", "lon"],
+                                np.expand_dims(target_np, axis=0)),
+                    },
+                    coords={
+                        "ensemble": np.arange(args.ensemble_size),
+                        "time": np.array([ts]),
+                        "lat": lat,
+                        "lon": lon,
+                    },
+                )
+
+                if not already_initialized:
+                    batch_ds.to_zarr(out_path, mode="w") # we overwrite files if the same output directory is used
+                    already_initialized = True
+                else:
+                    batch_ds.to_zarr(out_path, mode="a", append_dim="time", consolidated=True)
+        print(f"[RANK {rank}] Batch {batch_id} done.")
     # Done
     if rank == 0:
         print(f"Saved Zarr dataset to {out_path}")
