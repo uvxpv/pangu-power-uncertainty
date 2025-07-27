@@ -33,7 +33,7 @@ class IFS_Dataset(Dataset):
 
     def __len__(self):
         # total samples = days * members
-        return len(self.pl_files) * self.E
+        return len(self.pl_files)
     
     def __getitem__(self, idx):
         """
@@ -49,10 +49,10 @@ class IFS_Dataset(Dataset):
             surface_np_copy: [E,n_surf,lat,lon]
             (start_time_str, end_time_str): (str, str)
         """
-        day_idx    = idx // self.E
+        # day_idx    = idx // self.E
         # open files (only metadata – lazy)
-        upper_dataset  = xr.open_dataset(self.pl_files[day_idx])
-        surface_dataset = xr.open_dataset(self.sfc_files[day_idx])
+        upper_dataset  = xr.open_dataset(self.pl_files[idx])
+        surface_dataset = xr.open_dataset(self.sfc_files[idx])
 
         # read time coordinates
         # ds_pl.time contains 50 equal entries – we take the first one
@@ -62,13 +62,12 @@ class IFS_Dataset(Dataset):
         start_time_str = start_time.strftime("%Y%m%d%H")
         end_time_str = end_time.strftime("%Y%m%d%H")
 
-        # Ensemble‐dimension is here ds_pl.time! Therefore no isel(time=0)
         # Instead: for each var in upper_vars, get shape (member,lev,lat,lon)
-        upper_arrs = [ upper_dataset[var].values  for var in self.upper_vars ]
+        upper_arrs = [ upper_dataset[var].values[:2]  for var in self.upper_vars ]
         upper_np = np.stack(upper_arrs, axis=1) # → (n_vars,plev,lat,lon)
 
         # analog surface: ds_sfc.time is ensemble‐axis
-        surface_arrs = [ surface_dataset[var].values for var in self.surface_vars ]
+        surface_arrs = [ surface_dataset[var].values[:2] for var in self.surface_vars ]
         surface_np   = np.stack(surface_arrs, axis=1)  # → (n_surf,lat,lon)
 
         # Get power datasets (target) and force the target dataset to have the same longitudes and latitudes as the input dataset
@@ -103,6 +102,61 @@ class IFS_Dataset(Dataset):
             surface_np_copy,   # [n_surf,lat,lon]
             (start_time_str, end_time_str) 
         )
+    # commented out for now, but uses the _xr_power_to_numpy function
+    # def __getitem__(self, idx):
+    #     # treat idx as the day‐index only:
+    #     day_idx = idx
+
+    #     # 1) open PL + SFC files for that day (lazy)
+    #     upper_ds   = xr.open_dataset(self.pl_files[day_idx])
+    #     surface_ds = xr.open_dataset(self.sfc_files[day_idx])
+
+    #     # 2) read start/end times
+    #     t0 = pd.to_datetime(upper_ds.time.values[0])
+    #     t1 = t0 + pd.Timedelta(hours=self.horizon)
+    #     t0_str = t0.strftime("%Y%m%d%H")
+    #     t1_str = t1.strftime("%Y%m%d%H")
+
+    #     # 3) pull in ALL ensemble members at once:
+    #     #    for each var we get shape (ensemble=E, plev, lat, lon)
+    #     #    stacking over axis=1 gives (E, n_up_vars, plev, lat, lon)
+    #     up_list = [upper_ds[var].values for var in self.upper_vars]
+    #     upper_np = np.stack(up_list, axis=1)  # → (E, n_up_vars, plev, lat, lon)
+
+    #     sf_list  = [surface_ds[var].values for var in self.surface_vars]
+    #     surface_np = np.stack(sf_list, axis=1)  # → (E, n_surf_vars, lat, lon)
+
+    #     # 4) power in/out (no ensemble dim)
+    #     pw0 = self.power.sel(time=t0).reindex(
+    #             longitude=surface_ds["lon"],
+    #             latitude =surface_ds["lat"],
+    #             method=None
+    #         ).fillna(0).values.astype(np.float32)[None]  # (1, lat, lon)
+    #     pw1 = self.power.sel(time=t1).reindex(
+    #             longitude=surface_ds["lon"],
+    #             latitude =surface_ds["lat"],
+    #             method=None
+    #         ).fillna(0).values.astype(np.float32)[None]
+
+    #     # 5) convert to torch (or return numpy if you prefer)
+    #     upper_t   = torch.from_numpy(upper_np).float().to(self.device)
+    #     surface_t = torch.from_numpy(surface_np).float().to(self.device)
+    #     input_pw  = torch.from_numpy(pw0).float().to(self.device)
+    #     target_pw = torch.from_numpy(pw1).float().to(self.device)
+
+    #     # make copies for the LoRA‐scripts’ expected return
+    #     upper_copy   = upper_t.clone()
+    #     surface_copy = surface_t.clone()
+
+    #     return (
+    #         upper_t,      # (E, n_up_vars, plev, lat, lon)
+    #         surface_t,    # (E, n_surf_vars, lat, lon)
+    #         input_pw,     # (1, lat, lon)
+    #         target_pw,    # (1, lat, lon)
+    #         upper_copy,   # dummy, same shape as upper_t
+    #         surface_copy, # dummy, same shape as surface_t
+    #         (t0_str, t1_str)
+    #     )
 
     @staticmethod
     def _xr_power_to_numpy(dataset):
