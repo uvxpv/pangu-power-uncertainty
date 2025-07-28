@@ -63,11 +63,11 @@ class IFS_Dataset(Dataset):
         end_time_str = end_time.strftime("%Y%m%d%H")
 
         # Instead: for each var in upper_vars, get shape (member,lev,lat,lon)
-        upper_arrs = [ upper_dataset[var].values[:2]  for var in self.upper_vars ]
+        upper_arrs = [ upper_dataset[var].values  for var in self.upper_vars ]
         upper_np = np.stack(upper_arrs, axis=1) # → (n_vars,plev,lat,lon)
 
         # analog surface: ds_sfc.time is ensemble‐axis
-        surface_arrs = [ surface_dataset[var].values[:2] for var in self.surface_vars ]
+        surface_arrs = [ surface_dataset[var].values for var in self.surface_vars ]
         surface_np   = np.stack(surface_arrs, axis=1)  # → (n_surf,lat,lon)
 
         # Get power datasets (target) and force the target dataset to have the same longitudes and latitudes as the input dataset

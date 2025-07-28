@@ -18,7 +18,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-lora/24/models/best_model.pth", help="Path to saved model checkpoint")
     parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=2, help="Number of batches to process")
+    parser.add_argument("--num_batches", type=int, default=47, help="Number of batches to process")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     args = parser.parse_args()
     time_start = time.time()
@@ -74,7 +74,6 @@ if __name__ == "__main__":
     for batch_id, batch in enumerate(test_loader):
         if batch_id >= args.num_batches:
             break
-        print("Data loaded")
             
         input_upper, input_surface, _, target_power, _, _, periods = batch
 
@@ -86,16 +85,10 @@ if __name__ == "__main__":
         ensemble_size = input_upper.shape[0] 
 
 
-        input_upper = input_upper.to(device)
-        input_surface = input_surface.to(device)
-        target_power = target_power.to(device)
-        print("After squeeze:",
-          input_upper.shape,
-          input_surface.shape,
-          target_power.shape)
-        print("input_upper shape before", input_upper.shape)
-        print("input_surface shape before", input_surface.shape)
-        print("target_power shape before", target_power.shape)
+        input_upper = input_upper.pin_memory()
+        input_surface = input_surface.pin_memory()
+        target_power = target_power.pin_memory()
+
         timestamp_np = np.datetime64(datetime.strptime(periods[1][0], "%Y%m%d%H"), 'ns')
 
         timestamp_int = timestamp_np.astype('datetime64[ns]').astype('int64')
@@ -105,18 +98,24 @@ if __name__ == "__main__":
         forecast_list = []
         for m in range(ensemble_size):
             print(f"[RANK {rank}] Batch {batch_id} ensemble {m} done.")
-            inp_u = input_upper[m:m+1]
-            inp_s = input_surface[m:m+1]
-            print("input_upper shape", inp_u.shape)
-            print("input_surface shape", inp_s.shape)
+            inp_u = input_upper[m:m+1].to(device, non_blocking=True)
+            inp_s = input_surface[m:m+1].to(device, non_blocking=True)
             f = model_inference_power(model, inp_u, inp_s, aux_constants)
-            forecast_list.append(f.squeeze(0))
-        forecast = torch.stack(forecast_list, dim=0)  # [50,lat,lon]
+            f = f.squeeze(0)
+            lsm_gpu = load_land_sea_mask(f.device)
+            f = (f * lsm_gpu).detach().cpu().numpy() # sofort zurück auf CPU
+            forecast_list.append(f)
+            del inp_u, inp_s, f, lsm_gpu
+            torch.cuda.empty_cache()
 
-        lsm_expanded = load_land_sea_mask(forecast.device)
-        forecast_tensor = forecast * lsm_expanded
+        forecast_tensor = torch.stack(
+            [torch.from_numpy(f).to(device) for f in forecast_list], dim=0
+        )      # [50,lat,lon]
 
-        target_tensor   = target_power.squeeze(0)
+        # lsm_expanded = load_land_sea_mask(forecast.device)
+        # forecast_tensor = forecast * lsm_expanded
+
+        target_tensor   = target_power.squeeze(0).to(device, non_blocking=True)
 
         gathered_forecasts = [torch.zeros_like(forecast_tensor) for _ in range(world_size)]
         gathered_targets = [torch.zeros_like(target_tensor) for _ in range(world_size)]
@@ -133,15 +132,11 @@ if __name__ == "__main__":
         # Only rank 0 writes
         if rank == 0:
             for r in range(world_size):
+                print(f"[RANK {rank}] Saving forecast from rank {r}")
                 fc_block = gathered_forecasts[r].cpu().numpy()     # shape (50,lat,lon)
                 tgt      = gathered_targets[r].cpu().numpy()     # shape (lat,lon)
                 ts_i     = gathered_timestamps[r].cpu().item()      # int64
                 ts0      = np.datetime64(ts_i, "ns")
-                print("ts0", ts0)   
-                print("fc_block", fc_block.shape)
-                print("tgt", tgt.shape)
-                print("tgt[None]", tgt[None].shape)
-
 
                 batch_ds = xr.Dataset(
                     {
