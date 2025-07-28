@@ -127,8 +127,7 @@ def load_model(device: torch.device) -> torch.nn.Module:
             model = _setup_lora(model, req_grad_layers)
 
     # Set requires_grad to True for the specified layers
-    for layer in req_grad_layers:
-        set_requires_grad(model, layer)
+    set_requires_grad(model, req_grad_layers)
 
     return model
 
@@ -158,7 +157,7 @@ def ddp_setup():
 
 
     torch.cuda.set_device(local_rank)
-    init_process_group("nccl")
+    init_process_group("nccl", rank=rank, world_size=world_size, init_method="env://")
     return rank, world_size, local_rank
 
 
@@ -166,6 +165,7 @@ def create_dataloader(
     start: str,
     end: str,
     freq: str,
+    horizon: int,
     batch_size: int,
     shuffle: bool,
     distributed: bool = False,
@@ -180,6 +180,8 @@ def create_dataloader(
         End date for the dataset
     freq : str
         Frequency of the data
+    horizon : int
+        Forecast horizon for the dataset (in hours)
     batch_size : int
         Batch size for the DataLoader
     shuffle : bool
@@ -198,6 +200,7 @@ def create_dataloader(
         startDate=start,
         endDate=end,
         freq=freq,
+        horizon=horizon,
     )
     if not distributed:
         return data.DataLoader(
@@ -218,7 +221,7 @@ def create_dataloader(
     )
 
 
-def set_requires_grad(model: torch.nn.Module, layer_name: str) -> None:
+def set_requires_grad(model: torch.nn.Module, req_grad_layers: List[str]) -> None:
     """Sets the `requires_grad` attribute of the parameters in the model.
     This function will first set `requires_grad` to False for all parameters in the model.
     Then, it will set `requires_grad` to True for all parameters whose names contain the specified `layer_name`.
@@ -227,16 +230,17 @@ def set_requires_grad(model: torch.nn.Module, layer_name: str) -> None:
     ----------
     model : torch.nn.Module
         The neural network model whose parameters' `requires_grad` attribute will be modified.
-    layer_name : str
-        The name (or partial name) of the layer whose parameters should have `requires_grad` set to True.
+    req_grad_layers : List[str]
+        The names of the layers whose parameters should have `requires_grad` set to True.
     """
 
     for param in model.parameters():
         param.requires_grad = False
 
-    for name, param in model.named_parameters():
-        if layer_name in name:
-            param.requires_grad = True
+    for layer in req_grad_layers:
+        for name, param in model.named_parameters():
+            if layer in name:
+                param.requires_grad = True
 
 
 def setup_writer(output_path: str) -> SummaryWriter:
@@ -319,18 +323,20 @@ def main(
         cfg.PG.TRAIN.START_TIME,
         cfg.PG.TRAIN.END_TIME,
         cfg.PG.TRAIN.FREQUENCY,
+        cfg.PG.HORIZON,
         cfg.PG.TRAIN.BATCH_SIZE,
         True,
         args.dist,
     )
+
     val_dataloader = create_dataloader(
         cfg.PG.VAL.START_TIME,
         cfg.PG.VAL.END_TIME,
         cfg.PG.VAL.FREQUENCY,
+        cfg.PG.HORIZON,
         cfg.PG.VAL.BATCH_SIZE,
         False,
     )
-
 
     model = load_model(device)
     if args.dist:
@@ -354,7 +360,7 @@ def main(
     if rank == 0:
         logger.info(f"Start finetuning {args.type_net} on energy dataset")
 
-    torch.set_num_threads(cfg.GLOBAL.NUM_STREADS)
+    torch.set_num_threads(cfg.GLOBAL.NUM_THREADS)
 
     lr_scheduler = torch.optim.lr_scheduler.MultiStepLR(
         optimizer, milestones=[25, 50], gamma=0.5
@@ -416,6 +422,7 @@ def test_best_model(args: argparse.Namespace, local_rank: str) -> None:
         cfg.PG.TEST.START_TIME,
         cfg.PG.TEST.END_TIME,
         cfg.PG.TEST.FREQUENCY,
+        cfg.PG.HORIZON,
         cfg.PG.TEST.BATCH_SIZE,
         False,
     )

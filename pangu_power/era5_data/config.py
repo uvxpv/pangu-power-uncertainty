@@ -212,3 +212,8 @@ __C.POWER_CURVE_OFFSHORE_kW = {
     25.000000001: 0,
     500: 0.0,
 }
+
+# IFS Dataset
+__C.IFS_PATH = "/lsdf/kit/imk-tro/projects/MOD/Gruppe_Grams/nk2448/2023_FourCastNet/Pangu"
+__C.IFS_UPPER_VARIABLES = ["Z","T","Q","U","V"]
+__C.IFS_SURFACE_VARIABLES = ['MSL', 'U10M', 'V10M', 'T2M']
