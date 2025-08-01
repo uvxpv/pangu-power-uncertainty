@@ -14,6 +14,8 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 import time
 import pandas as pd
 import random
+import shutil
+import zarr
 
 def tke(ds_pl: xr.Dataset, ds_sfc: xr.Dataset) -> xr.DataArray:
     """
@@ -114,14 +116,13 @@ def random_field_perturbation(
     return pu_np, ps_np
 
 
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-lora/24/models/best_model.pth", help="Path to saved model checkpoint")
     parser.add_argument("--output_dir", type=str, default="./ensemble_forecast_output", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=100, help="Number of batches to process")
-    parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
-    parser.add_argument("--ensemble_size", type=int, default=50, help="Number of ensemble members")
+    parser.add_argument("--num_batches", type=int, default=400, help="Number of batches to process")
+    parser.add_argument("--dist", action="store_true", help="Enable distributed mode", default=False)
+    parser.add_argument("--ensemble_size", type=int, default=7, help="Number of ensemble members")
     parser.add_argument("--noise_scale", type=float, default=5e6, help="Scale of the noise (multiplied with per-variable std)")
     args = parser.parse_args()
     time_start = time.time()
@@ -141,7 +142,6 @@ if __name__ == "__main__":
     device = torch.device(f"cuda:{local_rank}")
     torch.cuda.set_device(device)
 
-
     model = torch.load(args.model_path, map_location=device)
     if args.dist:
         model = DDP(model, device_ids=[local_rank])
@@ -154,19 +154,18 @@ if __name__ == "__main__":
     # Sync before all processes start
     if args.dist:
         torch.distributed.barrier()
+    
     # Load data + constants
-    # 2021-12-21 2021-12-22 ... 2022-12-18 -> currently the testset for the easyuq method
     test_loader = create_dataloader(
         '20211220',
-        # cfg.PG.TEST.START_TIME,
         '20221218',
-        #cfg.PG.TEST.END_TIME,
         cfg.PG.TEST.FREQUENCY,
         cfg.PG.HORIZON,
-        1, #cfg.PG.TEST.BATCH_SIZE,
+        1,
         shuffle=False,
-        distributed=args.dist,
+        # distributed=args.dist,
     )
+    
     # grab the full ERA5 xarrays & time keys from the dataset
     ds_up   = test_loader.dataset.era5_upper   # xr.Dataset [time, level, lat, lon]
     ds_sfc  = test_loader.dataset.era5_surface # xr.Dataset [time, lat, lon]
@@ -177,22 +176,30 @@ if __name__ == "__main__":
     lat = lat.astype(np.float32)
     lon = lon.astype(np.float32)
 
-    # Rank 0 initializes output
+    # Initialize output path
+    current_time = int(time.time())
+    out_path = os.path.join(args.output_dir, f"RFP_{current_time}_{int(args.noise_scale)}.zarr")
+    
+    # Only rank 0 removes previous output
     if rank == 0:
-        out_path = os.path.join(args.output_dir, f"Ensemble_Forecast_RFP_{args.noise_scale}.zarr")
         if os.path.exists(out_path):
             print(f"Removing previous output at {out_path}")
             import shutil
             shutil.rmtree(out_path)
+    
+    # Sync after cleanup
+    if args.dist:
+        torch.distributed.barrier()
 
     aux_constants = utils_data.loadAllConstants(device=device)
+    
     for batch_id, batch in enumerate(test_loader):
         if batch_id >= args.num_batches:
             break
 
         input_upper, input_surface, _, target_power, _, _, periods = batch
         # periods is a tuple (start_str, end_str)
-        t0 = np.datetime64(datetime.strptime(periods[0][0], "%Y%m%d%H"), 'ns')  # this is your initial forecast time
+        t0 = np.datetime64(datetime.strptime(periods[0][0], "%Y%m%d%H"), 'ns')
 
         input_upper = input_upper.to(device)
         input_surface = input_surface.to(device)
@@ -204,18 +211,16 @@ if __name__ == "__main__":
         for m in range(args.ensemble_size):
             # call random‐field perturbation
             pu_np, ps_np = random_field_perturbation(
-                ds_up, ds_sfc, keys, t0, alpha=args.noise_scale  # or use a separate alpha flag
+                ds_up, ds_sfc, keys, t0, alpha=args.noise_scale
             )
 
             # now add your delta to the input batch
-            # drop batch dim, add perturbation, re‐insert batch dim
             ip_u = (input_upper[0].cpu().numpy() + pu_np).astype(np.float32)
             ip_s = (input_surface[0].cpu().numpy() + ps_np).astype(np.float32)
 
             # convert back to torch and move to device
             perturbed_upper   = torch.from_numpy(ip_u).unsqueeze(0).to(device)
             perturbed_surface = torch.from_numpy(ip_s).unsqueeze(0).to(device)
-
 
             forecast = model_inference_power(model, perturbed_upper, perturbed_surface, aux_constants)
             lsm_expanded = load_land_sea_mask(forecast.device)
@@ -233,22 +238,41 @@ if __name__ == "__main__":
         timestamp = periods[1][0]
         timestamp_np = np.datetime64(datetime.strptime(timestamp, "%Y%m%d%H"), 'ns')
 
-        # Sync
+        # Collect results from all ranks
         if args.dist:
+            # Gather forecast data from all ranks
+            forecast_list = [None] * world_size
+            target_list = [None] * world_size
+            
+            # Each rank contributes its forecasts
+            torch.distributed.all_gather_object(forecast_list, forecast_batch)
+            torch.distributed.all_gather_object(target_list, target_np)
+            
+            # Flatten the nested list structure
+            all_forecasts = []
+            for rank_forecasts in forecast_list:
+                all_forecasts.extend(rank_forecasts)
+            
+            # Use target from rank 0 (should be identical across ranks)
+            final_target = target_list[0]
+            
+            # Sync before writing
             torch.distributed.barrier()
+        else:
+            all_forecasts = forecast_batch
+            final_target = target_np
 
-        # ToDo: only saves on rank 0 currently without merging results
-        # Only rank 0 writes
+        # Only rank 0 writes to avoid conflicts
         if rank == 0:
             batch_ds = xr.Dataset(
                 {
                     "forecast": (["ensemble", "time", "lat", "lon"],
-                                np.expand_dims(np.array(forecast_batch), axis=1)),
+                                np.expand_dims(np.array(all_forecasts), axis=1)),
                     "target": (["time", "lat", "lon"],
-                            np.expand_dims(target_np, axis=0)),
+                            np.expand_dims(final_target, axis=0)),
                 },
                 coords={
-                    "ensemble": np.arange(args.ensemble_size),
+                    "ensemble": np.arange(len(all_forecasts)),
                     "time": np.array([timestamp_np]),
                     "lat": lat,
                     "lon": lon,
@@ -256,10 +280,17 @@ if __name__ == "__main__":
             )
 
             if not already_initialized:
-                batch_ds.to_zarr(out_path, mode="w") # we overwrite files if the same output directory is used
+                batch_ds.to_zarr(out_path, mode="w")
                 already_initialized = True
             else:
                 batch_ds.to_zarr(out_path, mode="a", append_dim="time", consolidated=True)
+                
+            print(f"[RANK {rank}] Saved batch {batch_id} with {len(all_forecasts)} ensemble members")
+
+        # Sync after writing
+        if args.dist:
+            torch.distributed.barrier()
+    
     # Done
     if rank == 0:
         print(f"Saved Zarr dataset to {out_path}")
