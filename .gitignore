@@ -34,3 +34,6 @@ uncertainty_approaches/easyuq/easyuq_output.zarr/
 uncertainty_approaches/easyuq/easyuq_pit.zarr/
 
 *.zarr
+*.csv
+*.xlsx
+.xml
