@@ -12,6 +12,8 @@ import logging
 
 from ..era5_data.config import cfg
 from ..era5_data import utils_data
+from torch.utils.data import DataLoader, DistributedSampler
+from pangu_power.era5_data.ifs_dataset import IFS_Dataset
 
 
 def logger_info(logger_name, log_path="default_logger.log"):
@@ -531,6 +533,59 @@ def prepare_europe(data: torch.Tensor) -> torch.Tensor:
     data = torch.roll(data, shifts=-70, dims=0)
     data = data[0:185, 0:271]
     return data
+
+
+def create_ifs_dataloader(
+    horizon: int,
+    batch_size: int,
+    shuffle: bool,
+    distributed: bool = False,
+) -> DataLoader:
+    """Creates a DataLoader for the energy dataset. If distributed is set to True, the DataLoader will be created with a DistributedSampler.
+
+    Parameters
+    ----------
+    horizon : int
+        Forecast horizon for the dataset (in hours)
+    batch_size : int
+        Batch size for the DataLoader
+    shuffle : bool
+        Whether to shuffle the data
+    distributed : bool, optional
+        Whether to use a DistributedSampler, by default False
+
+    Returns
+    -------
+    data.DataLoader
+        The DataLoader for the energy dataset
+    """
+    dataset = IFS_Dataset(
+        ifs_path=cfg.IFS_PATH,
+        upper_vars=cfg.IFS_UPPER_VARIABLES,
+        surface_vars=cfg.IFS_SURFACE_VARIABLES,
+        filepath_power=cfg.POWER_PATH,
+        horizon=horizon,
+        ensemble_size=50,
+    )
+    if not distributed:
+        return DataLoader(
+            dataset=dataset,
+            batch_size=batch_size,
+            drop_last=True,
+            shuffle=shuffle,
+            num_workers=0,
+            pin_memory=False,
+        )
+    train_sampler = DistributedSampler(dataset, shuffle=True, drop_last=True)
+    return DataLoader(
+        dataset=dataset,
+        batch_size=batch_size,
+        num_workers=0,
+        pin_memory=False,
+        sampler=train_sampler,
+    )
+
+
 
 
 if __name__ == "__main__":
