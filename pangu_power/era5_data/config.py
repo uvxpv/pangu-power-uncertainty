@@ -10,12 +10,12 @@ __C.ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 __C.GLOBAL = ConfigNamespace()
 
-for dirs in [__C.ROOT_DIR, "/home/hk-project-ftp/ls4711/pangu-power-uncertainty"]:
+for dirs in [__C.ROOT_DIR, "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power"]:
     if os.path.exists(dirs):
         __C.GLOBAL.PATH = dirs
 assert __C.GLOBAL.PATH is not None
 __C.GLOBAL.SEED = 99
-__C.GLOBAL.NUM_STREADS = 16
+__C.GLOBAL.NUM_THREADS = 16
 
 # Paths
 __C.PG_INPUT_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/om1434/"
@@ -212,3 +212,8 @@ __C.POWER_CURVE_OFFSHORE_kW = {
     25.000000001: 0,
     500: 0.0,
 }
+
+# IFS Dataset
+__C.IFS_PATH = "/lsdf/kit/imk-tro/projects/MOD/Gruppe_Grams/nk2448/2023_FourCastNet/Pangu"
+__C.IFS_UPPER_VARIABLES = ["Z","T","Q","U","V"]
+__C.IFS_SURFACE_VARIABLES = ['MSL', 'U10M', 'V10M', 'T2M']

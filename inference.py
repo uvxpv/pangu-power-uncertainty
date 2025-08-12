@@ -11,12 +11,13 @@ from datetime import datetime
 import torch.nn as nn
 from pangu_power.finetune.finetune_power import ddp_setup
 from torch.distributed import destroy_process_group
+from torch.nn.parallel import DistributedDataParallel as DDP
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-lora/24/models/best_model.pth", help="Path to saved model checkpoint")
     parser.add_argument("--output_dir", type=str, default="./forecast_output", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=5, help="Number of batches to process")
+    parser.add_argument("--num_batches", type=int, default=1, help="Number of batches to process")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     args = parser.parse_args()
 
@@ -36,6 +37,9 @@ if __name__ == "__main__":
 
 
     model = torch.load(args.model_path, map_location=device)
+    if args.dist:
+        model = DDP(model, device_ids=[local_rank])
+        
     model.to(device)
     model.eval()
     if rank == 0:
@@ -44,14 +48,15 @@ if __name__ == "__main__":
     # Sync before all processes start
     if args.dist:
         torch.distributed.barrier()
-
     # Load data + constants
     test_loader = create_dataloader(
         cfg.PG.TEST.START_TIME,
         cfg.PG.TEST.END_TIME,
         cfg.PG.TEST.FREQUENCY,
+        cfg.PG.HORIZON,
         cfg.PG.TEST.BATCH_SIZE,
         shuffle=False,
+        distributed=args.dist,
     )
 
     aux_constants = utils_data.loadAllConstants(device=device)
@@ -115,7 +120,7 @@ if __name__ == "__main__":
             coords={"time": time_arr, "lat": lat, "lon": lon},
         )
 
-        out_path = os.path.join(args.output_dir, "Test_Batches.zarr")
+        out_path = os.path.join(args.output_dir, "test_loss_function.zarr")
         ds.to_zarr(out_path, mode="w")
         print(f"Saved Zarr to {out_path}")
     else:

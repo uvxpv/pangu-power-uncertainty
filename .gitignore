@@ -29,5 +29,11 @@ huggingface_data/
 
 forecast_output/
 forecast_output_lsm/
+ensemble_forecast_output/
 uncertainty_approaches/easyuq/easyuq_output.zarr/
 uncertainty_approaches/easyuq/easyuq_pit.zarr/
+
+*.zarr
+*.csv
+*.xlsx
+*.xml
