@@ -4,11 +4,10 @@ import torch
 from pangu_power.era5_data import utils, utils_data
 from pangu_power.era5_data.config import cfg
 from pangu_power.finetune.finetune_power import create_dataloader
-from pangu_power.models.train_power import model_inference_power, calculate_loss, load_land_sea_mask
+from pangu_power.models.train_power import model_inference_power, load_land_sea_mask
 import xarray as xr
 import numpy as np
 from datetime import datetime
-import torch.nn as nn
 from pangu_power.finetune.finetune_power import ddp_setup
 from torch.distributed import destroy_process_group
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -17,8 +16,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-lora/24/models/best_model.pth", help="Path to saved model checkpoint")
     parser.add_argument("--output_dir", type=str, default="./forecast_output", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=1, help="Number of batches to process")
+    parser.add_argument("--num_batches", type=int, default=5, help="Number of batches to process")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
+    parser.add_argument("--filename", type=str, default="check_parallel2", help="Filename to save outputs")
     args = parser.parse_args()
 
     try:
@@ -60,12 +60,16 @@ if __name__ == "__main__":
     )
 
     aux_constants = utils_data.loadAllConstants(device=device)
+    lat = test_loader.dataset.era5_surface["latitude"].values
+    lon = test_loader.dataset.era5_surface["longitude"].values
 
-    # Output collection
-    forecast_list = []
-    target_list = []
-    timestamp_list = []
-    loss_list = []
+    # Rank 0 initializes output path
+    already_initialized = False
+    if rank == 0:
+        out_path = os.path.join(args.output_dir, args.filename + ".zarr")
+        if os.path.exists(out_path):
+            import shutil
+            shutil.rmtree(out_path)
 
     for batch_id, batch in enumerate(test_loader):
         if batch_id >= args.num_batches:
@@ -93,38 +97,52 @@ if __name__ == "__main__":
         target_np = target_power.squeeze().detach().cpu().numpy()
 
         timestamp = periods[1][0]
-        forecast_list.append(forecast_np)
-        target_list.append(target_np)
-        timestamp_list.append(np.datetime64(datetime.strptime(timestamp, "%Y%m%d%H")))
+        timestamp_np = np.datetime64(datetime.strptime(timestamp, "%Y%m%d%H"), 'ns')
+        timestamp_int = timestamp_np.astype('datetime64[ns]').astype('int64')
+        timestamp_tensor = torch.tensor(timestamp_int, dtype=torch.int64, device=device)
 
-        loss = calculate_loss(forecast, target_power, nn.L1Loss(), lsm_expanded)
-        print(f"[RANK {rank}] Batch {batch_id} loss: {loss.item()}")
-        loss_list.append(loss.item())
+        forecast_tensor = torch.from_numpy(forecast_np).to(device)
+        target_tensor = torch.from_numpy(target_np).to(device)
 
-    # Gather or save only from rank 0
+        gathered_forecasts = [torch.zeros_like(forecast_tensor) for _ in range(world_size)]
+        gathered_targets = [torch.zeros_like(target_tensor) for _ in range(world_size)]
+        gathered_timestamps = [torch.zeros_like(timestamp_tensor) for _ in range(world_size)]
+
+        if args.dist:
+            torch.distributed.barrier()
+            torch.distributed.all_gather(gathered_forecasts, forecast_tensor)
+            torch.distributed.all_gather(gathered_targets, target_tensor)
+            torch.distributed.all_gather(gathered_timestamps, timestamp_tensor)
+        else:
+            gathered_forecasts[0] = forecast_tensor
+            gathered_targets[0] = target_tensor
+            gathered_timestamps[0] = timestamp_tensor
+
+        if rank == 0:
+            for i in range(world_size):
+                f_np = gathered_forecasts[i].detach().cpu().numpy()
+                t_np = gathered_targets[i].detach().cpu().numpy()
+                ts = np.datetime64(int(gathered_timestamps[i].detach().cpu().item()), 'ns')
+
+                batch_ds = xr.Dataset(
+                    {
+                        "forecast": (["time", "lat", "lon"], np.expand_dims(f_np, axis=0)),
+                        "target": (["time", "lat", "lon"], np.expand_dims(t_np, axis=0)),
+                    },
+                    coords={
+                        "time": np.array([ts]),
+                        "lat": lat,
+                        "lon": lon,
+                    },
+                )
+
+                if not already_initialized:
+                    batch_ds.to_zarr(out_path, mode="w")
+                    already_initialized = True
+                else:
+                    batch_ds.to_zarr(out_path, mode="a", append_dim="time", consolidated=True)
     if rank == 0:
-        print(f"Loss over all batches: {np.mean(loss_list)}")
-
-        forecast_arr = np.stack(forecast_list)
-        target_arr = np.stack(target_list)
-        time_arr = np.array(timestamp_list)
-
-        lat = test_loader.dataset.era5_surface["latitude"].values
-        lon = test_loader.dataset.era5_surface["longitude"].values
-
-        ds = xr.Dataset(
-            {
-                "forecast": (["time", "lat", "lon"], forecast_arr),
-                "target": (["time", "lat", "lon"], target_arr),
-            },
-            coords={"time": time_arr, "lat": lat, "lon": lon},
-        )
-
-        out_path = os.path.join(args.output_dir, "test_loss_function.zarr")
-        ds.to_zarr(out_path, mode="w")
-        print(f"Saved Zarr to {out_path}")
-    else:
-        print(f"[RANK {rank}] Finished without saving.")
+        print(f"Saved Zarr dataset to {out_path}")
 
     if args.dist:
         torch.distributed.barrier()
