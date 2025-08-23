@@ -150,6 +150,7 @@ def calculate_loss(
     target: torch.Tensor,
     criterion: nn.Module,
     lsm_expanded: torch.Tensor,
+    windpark_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """
     Calculate the loss for the model output. Applies the land-sea mask to the output and target before calculating the loss.
@@ -164,6 +165,8 @@ def calculate_loss(
         The loss criterion.
     lsm_expanded : torch.Tensor
         The land-sea mask.
+    windpark_mask : Optional[torch.Tensor]
+        Optional mask for wind park availability (1=available, 0=missing).
 
     Returns
     -------
@@ -172,9 +175,24 @@ def calculate_loss(
     """
     mask_not_zero = ~(lsm_expanded == 0)
     mask_not_zero = mask_not_zero.unsqueeze(1)
+    
+    # Apply wind park mask if provided
+    if windpark_mask is not None:
+        # Combine with wind park availability mask
+        mask_not_zero = mask_not_zero & (windpark_mask > 0)
+    
     output = output * lsm_expanded
-    loss = criterion(output[mask_not_zero], target[mask_not_zero])
-    return torch.mean(loss)
+
+    # Only calculate loss where we have valid data
+    if mask_not_zero.any():
+        loss = criterion(output[mask_not_zero], target[mask_not_zero])
+        return torch.mean(loss)
+    else:
+        print("#"*40)
+        print("This should not happen! No valid points")
+        print("#"*40)
+        # Return zero loss if no valid points (shouldn't happen but safety check)
+        return output.sum() * 0.0
 
 
 def visualize(
@@ -258,6 +276,7 @@ def train(
     start_epoch: int,
     rank: int = 0,
     device: Union[torch.device, None] = None,
+    use_windpark_mask: bool = False,
 ) -> nn.Module:
     """
     Train the model using the provided training and validation data loaders, optimizer, and learning rate scheduler.
@@ -312,7 +331,6 @@ def train(
     for i in range(start_epoch, epochs + 1):
         if early_stop_flag.item() == 1:
             break  # If early stop flag is set, break out of the loop
-
         epoch_loss = train_one_epoch(
             model,
             train_loader,
@@ -323,7 +341,9 @@ def train(
             rank,
             device,
             i,
+            use_windpark_mask,
         )
+
         loss_list.append(epoch_loss)
         lr_scheduler.step()
 
@@ -356,6 +376,7 @@ def train(
                 rank,
                 device,
                 i,
+                use_windpark_mask,
             )
 
             # Set best loss
@@ -388,6 +409,7 @@ def train_one_epoch(
     rank: int,
     device: Union[torch.device, None],
     epoch: int,
+    use_windpark_mask: bool = False,
 ) -> float:
     """
     Trains the model for one epoch.
@@ -412,6 +434,8 @@ def train_one_epoch(
         The device to train on.
     epoch : int
         The current epoch number.
+    use_windpark_mask : bool
+        Whether to use wind park mask from dataset.
 
     Returns
     -------
@@ -422,21 +446,39 @@ def train_one_epoch(
     print(f"Starting epoch {epoch}/{cfg.PG.TRAIN.EPOCHS}")
 
     for id, train_data in enumerate(train_loader):
-        (
-            input,
-            input_surface,
-            input_power,
-            target_power,
-            target_upper,
-            target_surface,
-            periods,
-        ) = train_data
+        # Handle both regular and windpark dataset formats
+        if use_windpark_mask and len(train_data) == 9:
+            (
+                input,
+                input_surface,
+                input_power,
+                target_power,
+                target_upper,
+                target_surface,
+                periods,
+                input_mask,
+                target_mask,
+            ) = train_data
+            target_mask = target_mask.to(device)
+        else:
+            print("no windpark mask")
+            (
+                input,
+                input_surface,
+                input_power,
+                target_power,
+                target_upper,
+                target_surface,
+                periods,
+            ) = train_data
+            target_mask = None
+            
         input, input_surface, target_power = (
             input.to(device),
             input_surface.to(device),
             target_power.to(device),
         )
-        print(f"(T) Processing batch {id + 1}/{len(train_loader)}")
+        print(f"(T) rank {rank} Processing batch {id + 1}/{len(train_loader)}")
 
         optimizer.zero_grad()
         model.train()
@@ -446,8 +488,7 @@ def train_one_epoch(
 
         # Load lsm and calculate loss
         lsm_expanded = load_land_sea_mask(output_power.device)
-        loss = calculate_loss(output_power, target_power, criterion, lsm_expanded)
-
+        loss = calculate_loss(output_power, target_power, criterion, lsm_expanded, target_mask)
         # Backpropagation
         loss.backward()
         optimizer.step()
@@ -455,6 +496,9 @@ def train_one_epoch(
 
     epoch_loss /= len(train_loader)
     print(f"Epoch {epoch} finished with training loss: {epoch_loss:.4f}")
+    if target_mask is not None:
+        print("Amount of datapoints used for loss calculation: ", target_mask.sum())
+        
     if rank == 0:
         logger.info("Epoch {} : {:.3f}".format(epoch, epoch_loss))
 
@@ -528,6 +572,7 @@ def validate(
     rank: int,
     device: Union[torch.device, None],
     epoch: int,
+    use_windpark_mask: bool = False,
 ) -> Tuple[float, nn.Module, int]:
     """
     Validate the model on the validation dataset and update the best model if the validation loss improves.
@@ -578,15 +623,32 @@ def validate(
         model.eval()
         val_loss = 0.0
         for id, val_data in enumerate(val_loader, 0):
-            (
-                input_upper_val,
-                input_surface_val,
-                input_power_val,
-                target_power_val,
-                target_upper_val,
-                target_surface_val,
-                periods_val,
-            ) = val_data
+            # Handle both regular and windpark dataset formats
+            if use_windpark_mask and len(val_data) == 9:
+                (
+                    input_upper_val,
+                    input_surface_val,
+                    input_power_val,
+                    target_power_val,
+                    target_upper_val,
+                    target_surface_val,
+                    periods_val,
+                    input_mask_val,
+                    target_mask_val,
+                ) = val_data
+                target_mask_val = target_mask_val.to(device)
+            else:
+                (
+                    input_upper_val,
+                    input_surface_val,
+                    input_power_val,
+                    target_power_val,
+                    target_upper_val,
+                    target_surface_val,
+                    periods_val,
+                ) = val_data
+                target_mask_val = None
+                
             input_upper_val, input_surface_val, target_power_val = (
                 input_upper_val.to(device),
                 input_surface_val.to(device),
@@ -598,7 +660,7 @@ def validate(
             )
             lsm_expanded = load_land_sea_mask(output_power_val.device)
             loss = calculate_loss(
-                output_power_val, target_power_val, criterion, lsm_expanded
+                output_power_val, target_power_val, criterion, lsm_expanded, target_mask_val
             )
             val_loss += loss.item()
 
@@ -608,17 +670,19 @@ def validate(
             logger.info("Validate at Epoch {} : {:.3f}".format(epoch, val_loss))
             png_path = os.path.join(res_path, "png_training")
             utils.mkdirs(png_path)
-            visualize(
-                output_power_val,
-                target_power_val,
-                input_surface_val,
-                input_upper_val,
-                target_surface_val,
-                target_upper_val,
-                periods_val[1][0],
-                png_path,
-                epoch=epoch,
-            )
+            # TODO: add visualization in, when pangu outputs are available
+            if not use_windpark_mask:
+                visualize(
+                    output_power_val,
+                    target_power_val,
+                    input_surface_val,
+                    input_upper_val,
+                    target_surface_val,
+                    target_upper_val,
+                    periods_val[1][0],
+                    png_path,
+                    epoch=epoch,
+                )
 
         if val_loss < best_loss:
             best_loss = val_loss
