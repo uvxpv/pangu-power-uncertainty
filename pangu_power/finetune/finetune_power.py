@@ -111,23 +111,32 @@ def load_model(device: torch.device) -> torch.nn.Module:
         checkpoint = torch.load(
             cfg.POWER.CHECKPOINT, map_location=device, weights_only=False
         )
+
+        '''
+        If the checkpoint is a dictionary (like best_checkpoint.pth), it is loaded from the dictionary.
+        If the checkpoint is a full model object (like best_model.pth), it is loaded from the object, which is already loaded with everything including the set gradient layers.
+        It is possible to load the model weights from a checkpoint that didn't include lora, but then use lora to finetune the model if its set in the config file.
+         - but this only works for the dictionary case
+        '''
+
         if isinstance(checkpoint, dict):
+            model.load_state_dict(checkpoint["model"], strict=True)
             # Setups LoRA if specified, so that the key names will match. Make sure that checkpoint is also using LoRA in that case
             if cfg.POWER.LORA:
+                # Set requires_grad to True for the specified layers
                 model = _setup_lora(model, req_grad_layers)
-            model.load_state_dict(checkpoint["model"], strict=True)
+            else:
+                set_requires_grad(model, req_grad_layers)
         else:  # checkpoint is a full model object
-            model = checkpoint.to(device)
+            model = checkpoint.to(device) # here it doesn't matter what you set in the config file, because the model is already loaded with everything including the set gradient layers
 
     # Initialize model w/ pangu weights
     else:
         model.load_pangu_state_dict(device)
-
         if cfg.POWER.LORA:
             model = _setup_lora(model, req_grad_layers)
-
-    # Set requires_grad to True for the specified layers
-    set_requires_grad(model, req_grad_layers)
+        else:
+            set_requires_grad(model, req_grad_layers)
 
     return model
 

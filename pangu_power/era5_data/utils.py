@@ -483,6 +483,8 @@ def torch_summarize(
         tmpstr += "\n"
 
     tmpstr = tmpstr + ")"
+    tmpstr += ", total parameters={}".format(total_params)
+
     return tmpstr
 
 
