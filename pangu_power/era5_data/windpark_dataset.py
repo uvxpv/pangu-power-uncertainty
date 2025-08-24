@@ -55,7 +55,10 @@ class WindParkDataset(Dataset):
         # Load wind park data
         # TODO: remove this once we have all windparks in the dataset for a long enough timespan
         # windparks_with_values_in_2015 = ['48WSTN00000RREWF', '48WSTN0000BOWLWY', '48WSTN0000BURBWH', '48WSTN0000GNFSWJ', '48WSTN0000GRGBW9', '48WSTN0000GYMRWD', '48WSTN0000LARYWP', '48WSTN0000LNCSW1', '48WSTN0000WDNSOV', '48WSTN0000WLNYWV']
-        self.windpark_data = xr.open_zarr(filepath_windpark)#.sel(resource_mRID=windparks_with_values_in_2015)
+
+        # windparks_to_exclude = ["TKWFL", "STATKRA1", "DONG001", "GYMOWL"]
+        valid_windparks = ['ABERDEEN', 'DONG009', 'BOWL001', 'DONG010', 'DUDGEON', 'EAOWIND', 'GALOWFL', 'GGOWL', 'DONG005', 'DONG013', 'HMBRWNDL', 'HYWINDSC', 'LINCSWFL', 'LAOWF', 'ORMONDE', 'DONG011', 'RAMPION', 'ROBINRIG', 'DONG003', 'DONG012', 'MWLWODS1', 'DONG008']
+        self.windpark_data = xr.open_zarr(filepath_windpark).sel(resource_mRID=valid_windparks)
         
         # Create coordinate mapping for wind parks
         self._setup_windpark_coordinates()
