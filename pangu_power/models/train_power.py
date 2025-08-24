@@ -181,8 +181,6 @@ def calculate_loss(
         # Combine with wind park availability mask
         mask_not_zero = mask_not_zero & (windpark_mask > 0)
     
-    output = output * lsm_expanded
-
     # Only calculate loss where we have valid data
     if mask_not_zero.any():
         loss = criterion(output[mask_not_zero], target[mask_not_zero])
@@ -317,7 +315,6 @@ def train(
     """
     criterion = nn.L1Loss(reduction="none")
     epochs = cfg.PG.TRAIN.EPOCHS
-    loss_list: List[float] = []
     best_loss = float("inf")
     epochs_since_last_improvement = 0
     best_model = model
@@ -344,7 +341,6 @@ def train(
             use_windpark_mask,
         )
 
-        loss_list.append(epoch_loss)
         lr_scheduler.step()
 
         if rank == 0 and i % cfg.PG.TRAIN.SAVE_INTERVAL == 0:
@@ -356,8 +352,6 @@ def train(
                 model, optimizer, lr_scheduler, res_path, i, type="last"
             )
 
-        # Validate on all ranks (on purpose, since barrier times out if only rank 0 validates)
-        # TODO(EliasKng): Use DistributedSampler to spread validation across all ranks, then calculate mean loss
         if i % cfg.PG.VAL.INTERVAL == 0:
             val_loss, best_model, epochs_since_last_improvement = validate(
                 model,
@@ -442,10 +436,14 @@ def train_one_epoch(
     float
         The average loss for the epoch.
     """
-    epoch_loss = 0.0
+    world_size = dist.get_world_size()
+    # Load lsm and calculate loss
+    lsm_expanded = load_land_sea_mask(device)
     print(f"Starting epoch {epoch}/{cfg.PG.TRAIN.EPOCHS}")
 
-    for id, train_data in enumerate(train_loader):
+    epoch_numerator = torch.tensor(0.0, device=device)           # sum of masked losses
+    epoch_denominator = torch.tensor(0, device=device, dtype=torch.long) 
+    for batch_idx, train_data in enumerate(train_loader):
         # Handle both regular and windpark dataset formats
         if use_windpark_mask and len(train_data) == 9:
             (
@@ -461,7 +459,6 @@ def train_one_epoch(
             ) = train_data
             target_mask = target_mask.to(device)
         else:
-            print("no windpark mask")
             (
                 input,
                 input_surface,
@@ -478,31 +475,48 @@ def train_one_epoch(
             input_surface.to(device),
             target_power.to(device),
         )
-        print(f"(T) rank {rank} Processing batch {id + 1}/{len(train_loader)}")
-
-        optimizer.zero_grad()
-        model.train()
+        print(f"(T) rank {rank} Processing batch {batch_idx + 1}/{len(train_loader)}")
 
         # Model inference
         output_power = model_inference_power(model, input, input_surface, aux_constants)
-
-        # Load lsm and calculate loss
-        lsm_expanded = load_land_sea_mask(output_power.device)
         loss = calculate_loss(output_power, target_power, criterion, lsm_expanded, target_mask)
+        amount_of_datapoints_per_rank = torch.tensor(target_mask.sum().item() if target_mask is not None else lsm_expanded.sum().item(), device=device, dtype=torch.long)
+        if world_size > 1:
+            n_local = torch.as_tensor(amount_of_datapoints_per_rank, device=loss.device, dtype=torch.long)
+            n_total = n_local.clone()
+            dist.all_reduce(n_total, op=dist.ReduceOp.SUM)        # N = sum_i n_i
+            n_avg = (n_total.float() / world_size).clamp(min=1)   # average count per rank
+            # Scale so DDP's avg of per-rank grads equals grad of global masked mean
+            scaled_loss = loss * (n_local.float() / n_avg)
+        else:
+            scaled_loss = loss
         # Backpropagation
-        loss.backward()
-        optimizer.step()
-        epoch_loss += loss.item()
+        # new line after print so ranks don't print in the same line 
+        print(f"Rank {rank} Loss: {loss.item()}, scaled loss: {scaled_loss.item()}")
+        print("\n")
+        epoch_numerator += (loss.detach() * n_local.to(torch.float32)) # summes up the loss for each rank
+        epoch_denominator += n_local # summes up the number of datapoints for each rank
 
-    epoch_loss /= len(train_loader)
-    print(f"Epoch {epoch} finished with training loss: {epoch_loss:.4f}")
-    if target_mask is not None:
-        print("Amount of datapoints used for loss calculation: ", target_mask.sum())
+
+        optimizer.zero_grad()
+        model.train()
+        scaled_loss.backward()
+        optimizer.step()
+
+    if world_size > 1:
+        dist.all_reduce(epoch_numerator, op=dist.ReduceOp.SUM)
+        dist.all_reduce(epoch_denominator, op=dist.ReduceOp.SUM)
+
+    global_epoch_mean = (epoch_numerator / epoch_denominator.clamp(min=1)).item()
         
     if rank == 0:
-        logger.info("Epoch {} : {:.3f}".format(epoch, epoch_loss))
-
-    return epoch_loss
+        print(f"Rank {rank} Epoch {epoch} finished with global epoch mean: {global_epoch_mean:.4f} \n")
+        logger.info("Epoch {} : {:.3f}".format(epoch, global_epoch_mean))
+    if target_mask is not None:
+        if rank == 0:
+            print(f"Amount of datapoints used for loss calculation:")
+        print(f"Rank {rank}: {amount_of_datapoints_per_rank.item()}") # print this on each rank
+    return global_epoch_mean
 
 
 def save_model_checkpoint(
@@ -619,10 +633,14 @@ def validate(
     """
 
     print(f"Starting validation at epoch {epoch}")
+    lsm_expanded = load_land_sea_mask(device)
+
     with torch.no_grad():
         model.eval()
-        val_loss = 0.0
-        for id, val_data in enumerate(val_loader, 0):
+        world_size = dist.get_world_size()
+        val_numerator = torch.tensor(0.0, device=device)
+        val_denominator = torch.tensor(0, device=device, dtype=torch.long)
+        for batch_idx, val_data in enumerate(val_loader, 0):
             # Handle both regular and windpark dataset formats
             if use_windpark_mask and len(val_data) == 9:
                 (
@@ -654,17 +672,26 @@ def validate(
                 input_surface_val.to(device),
                 target_power_val.to(device),
             )
-            print(f"(V) Processing batch {id + 1}/{len(val_loader)}")
             output_power_val = model_inference_power(
                 model, input_upper_val, input_surface_val, aux_constants
             )
-            lsm_expanded = load_land_sea_mask(output_power_val.device)
             loss = calculate_loss(
                 output_power_val, target_power_val, criterion, lsm_expanded, target_mask_val
             )
-            val_loss += loss.item()
+            print(f"Rank {rank} Loss: {loss.item()}")
+            n_local = torch.tensor(
+                target_mask_val.sum().item() if target_mask_val is not None else lsm_expanded.sum().item(),
+                device=device,
+                dtype=torch.long,
+            )
+            val_numerator += (loss.detach() * n_local.to(torch.float32))
+            val_denominator += n_local
 
-        val_loss /= len(val_loader)
+        if world_size > 1:
+            dist.all_reduce(val_numerator, op=dist.ReduceOp.SUM)
+            dist.all_reduce(val_denominator, op=dist.ReduceOp.SUM)
+
+        val_loss = (val_numerator / val_denominator.clamp(min=1)).item()
         if rank == 0:
             writer.add_scalars("Loss", {"train": epoch_loss, "val": val_loss}, epoch)
             logger.info("Validate at Epoch {} : {:.3f}".format(epoch, val_loss))

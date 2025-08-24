@@ -4,7 +4,7 @@ from typing import List
 import torch
 from torch.optim.adam import Adam
 from torch.utils.data.distributed import DistributedSampler
-from torch.distributed import init_process_group, destroy_process_group
+from torch.distributed import init_process_group, destroy_process_group, get_world_size
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch import nn
 from torch.utils import data
@@ -345,6 +345,7 @@ def main(
         cfg.PG.HORIZON,
         cfg.PG.VAL.BATCH_SIZE,
         False,
+        args.dist,
     )
 
     model = load_model(device)

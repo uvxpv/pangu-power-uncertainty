@@ -83,6 +83,9 @@ def create_windpark_dataloaders(
             train_dataset, num_replicas=world_size, rank=rank, shuffle=True, drop_last=True
         )
         shuffle_train = False
+        val_sampler = DistributedSampler(
+            val_dataset, num_replicas=world_size, rank=rank, shuffle=False, drop_last=True
+        )
     else: # TODO: parallelize validation and test
         train_sampler = None
         val_sampler = None
@@ -103,7 +106,7 @@ def create_windpark_dataloaders(
         val_dataset,
         batch_size=cfg.PG.VAL.BATCH_SIZE,
         shuffle=False,
-        # sampler=val_sampler,
+        sampler=val_sampler,
         num_workers=0,
         pin_memory=True,
     )
@@ -151,7 +154,7 @@ def main_windpark(
     distributed = args.dist if hasattr(args, 'dist') else False
 
     # Create result directory
-    res_path = os.path.join(cfg.PG_OUT_PATH, args.type_net)
+    res_path = os.path.join(cfg.PG_OUT_PATH, "real_data", args.type_net)
     
     if rank == 0:
         utils.mkdirs(res_path)
@@ -265,7 +268,7 @@ def test_windpark(
     """
     from ..models.test_power import test
 
-    output_path = os.path.join(cfg.PG_OUT_PATH, args.type_net)
+    output_path = os.path.join(cfg.PG_OUT_PATH, "real_data", args.type_net)
     utils.mkdirs(output_path)
     logger = setup_logger(args.type_net.split("/")[-1], cfg.PG.HORIZON, output_path)
     logger.info(f"Begin testing: {args.type_net}")
