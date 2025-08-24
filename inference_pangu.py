@@ -1,0 +1,109 @@
+from pangu_power.models.train_power import save_output_pth, model_inference_pangu
+from pangu_power.era5_data import utils_data, utils
+from pangu_power.finetune.finetune_power import ddp_setup, create_dataloader
+from pangu_power.models.pangu_model import PanguModel
+from torch.nn.parallel import DistributedDataParallel as DDP
+import argparse
+import torch
+from pangu_power.era5_data.config import cfg
+import os
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu_outputs", help="Directory to save pangu outputs")
+    parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
+    args = parser.parse_args()
+    try:
+        if args.dist:
+            rank, world_size, local_rank = ddp_setup()
+        else:
+            rank = 0
+            world_size = 1
+            local_rank = 0
+    except RuntimeError as e:
+        print(f"Distributed setup failed: {e}")
+        exit(1)
+
+    device = torch.device(f"cuda:{local_rank}")
+    torch.cuda.set_device(device)
+    aux_constants = utils_data.loadAllConstants(device=device)
+    model_path = cfg.PG.BENCHMARK.PRETRAIN_24_torch
+
+    # Load pretrained Pangu backbone
+    checkpoint = torch.load(model_path, map_location=device, weights_only=False)
+    model = PanguModel(device=device).to(device)
+    model.load_state_dict(checkpoint["model"])
+    model.eval()
+    if args.dist:
+        model = DDP(model, device_ids=[local_rank])
+
+    # Ensure output directory exists (rank 0)
+    if rank == 0:
+        if not os.path.exists(args.output_dir):
+            utils.mkdirs(args.output_dir)
+    if args.dist:
+        torch.distributed.barrier()
+
+    # Years to process
+    years = [2021, 2022, 2023]
+
+    with torch.no_grad():
+        for year in years:
+            start = f"{year}0101"
+            end = f"{year}1231"
+            dataloader = create_dataloader(
+                start,
+                end,
+                "24h",
+                cfg.PG.HORIZON,
+                1,
+                shuffle=False,
+                distributed=args.dist,
+            )
+
+            if rank == 0:
+                print(f"[Year {year}] Starting inference over daily samples...")
+
+            for batch_idx, batch in enumerate(dataloader):
+                (
+                    input_upper,
+                    input_surface,
+                    _input_power,
+                    _target_power,
+                    _target_upper,
+                    _target_surface,
+                    periods,
+                ) = batch
+
+                input_upper = input_upper.to(device)
+                input_surface = input_surface.to(device)
+
+                # Run Pangu inference (no LSM masking applied)
+                output_upper, output_surface = model_inference_pangu(
+                    model, input_upper, input_surface, aux_constants
+                )
+
+                # Extract target timestamp (YYYYMMDDHH)
+                target_time = periods[1][0]
+
+                # Save outputs
+                save_output_pth(
+                    output_upper.squeeze().cpu(),
+                    output_surface.squeeze().cpu(),
+                    target_time,
+                    args.output_dir,
+                )
+
+                if rank == 0 and (batch_idx + 1) % 50 == 0:
+                    print(f"Processed {batch_idx + 1} samples for {year}")
+
+            if rank == 0:
+                print(f"[Year {year}] Completed.")
+
+    if args.dist:
+        torch.distributed.barrier()
+        from torch.distributed import destroy_process_group
+        destroy_process_group()
+
+if __name__ == "__main__":
+    main()
