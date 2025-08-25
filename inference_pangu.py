@@ -1,6 +1,7 @@
 from pangu_power.models.train_power import save_output_pth, model_inference_pangu
 from pangu_power.era5_data import utils_data, utils
-from pangu_power.finetune.finetune_power import ddp_setup, create_dataloader
+from pangu_power.finetune.finetune_power import ddp_setup
+from pangu_power.finetune.finetune_windparks import create_windpark_dataloaders
 from pangu_power.models.pangu_model import PanguModel
 from torch.nn.parallel import DistributedDataParallel as DDP
 import argparse
@@ -45,21 +46,18 @@ def main():
         torch.distributed.barrier()
 
     # Years to process
-    years = [2021, 2022, 2023]
+    years = [2023]
 
     with torch.no_grad():
         for year in years:
-            start = f"{year}0101"
+            start = f"{year}0109"
             end = f"{year}1231"
-            dataloader = create_dataloader(
-                start,
-                end,
-                "24h",
-                cfg.PG.HORIZON,
-                1,
-                shuffle=False,
+            train_loader, val_loader, test_loader = create_windpark_dataloaders(
+                rank=rank,
+                world_size=world_size,
                 distributed=args.dist,
             )
+            dataloader = test_loader
 
             if rank == 0:
                 print(f"[Year {year}] Starting inference over daily samples...")
@@ -73,6 +71,8 @@ def main():
                     _target_upper,
                     _target_surface,
                     periods,
+                    input_mask,
+                    target_mask,
                 ) = batch
 
                 input_upper = input_upper.to(device)
