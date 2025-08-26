@@ -191,17 +191,17 @@ def test(
         target_time = periods_test[1][0]
         png_path = os.path.join(res_path, "png")
         utils.mkdirs(png_path)
-        if not use_windpark_mask:
-            visualize(
-                output_power_test,
-                target_power_test,
-                input_surface_test,
-                input_upper_test,
-                target_surface_test,
-                target_upper_test,
-                target_time,
-                png_path,
-            )
+        visualize(
+            output_power_test,
+            target_power_test,
+            input_surface_test,
+            input_upper_test,
+            target_surface_test,
+            target_upper_test,
+            target_time,
+            png_path,
+            use_windpark_mask=use_windpark_mask,
+        )
 
         # Compute test scores
         output_power_test = output_power_test.squeeze()

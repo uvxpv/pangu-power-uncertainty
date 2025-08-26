@@ -204,13 +204,14 @@ def visualize(
     path: str,
     input_power: Optional[torch.Tensor] = None,
     epoch: Optional[int] = None,
+    use_windpark_mask: bool = False, 
 ) -> None:
     """For documentation, see utils.visuailze_all function"""
     if input_power is not None:
         input_power = input_power.detach().cpu().squeeze()
 
     # Load pre-generated pangu outputs for visualization
-    output_upper, output_surface = utils.load_pangu_output(step)
+    output_upper, output_surface = utils.load_pangu_output(step, use_windpark_mask)
 
     utils.visualize_all(
         output_power.detach().cpu().squeeze(),
@@ -493,7 +494,6 @@ def train_one_epoch(
         # Backpropagation
         # new line after print so ranks don't print in the same line 
         print(f"Rank {rank} Loss: {loss.item()}, scaled loss: {scaled_loss.item()}")
-        print("\n")
         epoch_numerator += (loss.detach() * n_local.to(torch.float32)) # summes up the loss for each rank
         epoch_denominator += n_local # summes up the number of datapoints for each rank
 
@@ -625,7 +625,8 @@ def validate(
         Device to run the validation on.
     epoch : int
         The current epoch number.
-
+    use_windpark_mask : bool
+        Whether to use wind park mask from the real dataset.
     Returns
     -------
     Tuple[float, nn.Module, int]
@@ -697,19 +698,18 @@ def validate(
             logger.info("Validate at Epoch {} : {:.3f}".format(epoch, val_loss))
             png_path = os.path.join(res_path, "png_training")
             utils.mkdirs(png_path)
-            # TODO: add visualization in, when pangu outputs are available
-            if not use_windpark_mask:
-                visualize(
-                    output_power_val,
-                    target_power_val,
-                    input_surface_val,
-                    input_upper_val,
-                    target_surface_val,
-                    target_upper_val,
-                    periods_val[1][0],
-                    png_path,
-                    epoch=epoch,
-                )
+            visualize(
+                output_power_val,
+                target_power_val,
+                input_surface_val,
+                input_upper_val,
+                target_surface_val,
+                target_upper_val,
+                periods_val[1][0],
+                png_path,
+                epoch=epoch,
+                use_windpark_mask=use_windpark_mask,
+            )
 
         if val_loss < best_loss:
             best_loss = val_loss

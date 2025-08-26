@@ -25,6 +25,7 @@ __C.PG_OUT_PATH = os.path.join(__C.GLOBAL.PATH, "result")
 assert __C.PG_OUT_PATH is not None
 
 __C.ERA5_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ec.era5/1959-2023_01_10-wb13-6h-1440x721.zarr"
+__C.ERA5_PATH_21_22_23 = "/home/hk-project-ftp/ls4711/era5_2021_2023_721x1440.zarr"
 __C.POWER_PATH = (
     "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/om1434/offshore/offshore.zarr"
 )
@@ -42,6 +43,10 @@ __C.POWER_CURVE_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/om1434/power_
 # Pangu pre-inferenced outputs: outputs that have been pre-inferenced with Pangu and are used for visualization
 __C.PANGU_INFERENCE_OUTPUTS = (
     "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/om1434/pangu_outputs"
+)
+
+__C.PANGU_INFERENCE_OUTPUTS_WINDPARKS = (
+    "/home/hk-project-ftp/ls4711/pangu_outputs/model_output"
 )
 
 __C.ERA5_UPPER_LEVELS = [
@@ -68,11 +73,11 @@ __C.PG.HORIZON = 24  # Forecast horizon
 __C.PG.USE_LSM = True
 
 __C.PG.TRAIN = ConfigNamespace()
-__C.PG.TRAIN.EPOCHS = 1
+__C.PG.TRAIN.EPOCHS = 50
 __C.PG.TRAIN.LR = 1e-4  # 5e-6  # 5e-4
 __C.PG.TRAIN.WEIGHT_DECAY = 1e-4  # 3e-6
-__C.PG.TRAIN.START_TIME = "20160102"
-__C.PG.TRAIN.END_TIME = "20160126"
+__C.PG.TRAIN.START_TIME = "20160101"
+__C.PG.TRAIN.END_TIME = "20161226"
 __C.PG.TRAIN.FREQUENCY = "24h"
 __C.PG.TRAIN.BATCH_SIZE = 1  # Per used GPU
 __C.PG.TRAIN.UPPER_WEIGHTS = [3.00, 0.60, 1.50, 0.77, 0.54]
@@ -91,12 +96,12 @@ __C.PG.VAL.USE_LSM = __C.PG.USE_LSM
 __C.PG.TEST = ConfigNamespace()
 __C.PG.TEST.START_TIME = "20180101"
 __C.PG.TEST.END_TIME = "20181226"
-__C.PG.TEST.FREQUENCY = "24h" 
+__C.PG.TEST.FREQUENCY = "48h" 
 __C.PG.TEST.BATCH_SIZE = 1
 __C.PG.TEST.USE_LSM = __C.PG.USE_LSM
 
 # Shorten training for testing purposes
-__C.PG.TRAIN.EPOCHS = 1
+__C.PG.TRAIN.EPOCHS = 50                 
 # __C.PG.TRAIN.END_TIME = "20160102"
 # __C.PG.VAL.END_TIME = "20170108"
 # __C.PG.TEST.END_TIME = "20180108"
@@ -121,19 +126,19 @@ __C.POWER = ConfigNamespace()
 __C.POWER.USE_CHECKPOINT = True
 # If POWER.USE_CHECKPOINT == True: Select the checkpoint to start the training from. The model is loaded from the checkpoint.
 # use patchrecovery with upsample checkpoint, but train lora+patchrecovery from here on the real windparks from uk
-__C.POWER.CHECKPOINT =  "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-power-conv/24/models/best_checkpoint.pth"
+__C.POWER.CHECKPOINT =  "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/lora_2_4_/models/best_model.pth"
 # Specify the type of model to be initialized, must match the model type in the checkpoint
 # Can be:
 # - PanguPowerPatchRecovery: Replaces the patch recovery layer of pangu with a new convolution that aims to predict power
 # - PanguPowerPatchRecoveryUpsample: Same as PanguPowerPatchRecovery but upsample layer weights are unfrozen
 # - PanguPowerConv: Adds convolutional layers to the output of pangu to use pangus output to predict power
 # - PanguPowerConvSigmoid: Same as PanguPowerConv but with a sigmoid activation function at the end
-__C.POWER.MODEL_TYPE = "PanguPowerConv"
+__C.POWER.MODEL_TYPE = "PanguPowerPatchRecovery"
 
 
 # ***** LORA *****
 # Contains hyperparameters for LORA. Works best with MODEL_TYPE="PanguPowerPatchRecovery".
-__C.POWER.LORA = False  # Whether to use LORA. If POWER.USE_CHECKPOINT == True, the checkpoint must have been trained with LORA, too. Only if we load a 
+__C.POWER.LORA = True  # Whether to use LORA. If POWER.USE_CHECKPOINT == True, the checkpoint must have been trained with LORA, too. Only if we load a 
 
 __C.LORA = ConfigNamespace()
 __C.LORA.R = 1
@@ -224,15 +229,15 @@ __C.REAL_WINDPARKS = ConfigNamespace()
 __C.REAL_WINDPARKS.DATA_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/doi_10_5061_dryad_w6m905qzk__v20250417/windparks_generation.zarr"
 __C.REAL_WINDPARKS.TRAIN = ConfigNamespace()
 __C.REAL_WINDPARKS.TRAIN.START_TIME = "20210101"
-__C.REAL_WINDPARKS.TRAIN.END_TIME = "20210110"
-__C.REAL_WINDPARKS.TRAIN.FREQUENCY = "24h"
+__C.REAL_WINDPARKS.TRAIN.END_TIME = "20211231"
+__C.REAL_WINDPARKS.TRAIN.FREQUENCY = "6h"
 
 __C.REAL_WINDPARKS.VAL = ConfigNamespace()
 __C.REAL_WINDPARKS.VAL.START_TIME = "20220101"
-__C.REAL_WINDPARKS.VAL.END_TIME = "20220104"
-__C.REAL_WINDPARKS.VAL.FREQUENCY = "24h"
+__C.REAL_WINDPARKS.VAL.END_TIME = "20221231"
+__C.REAL_WINDPARKS.VAL.FREQUENCY = "48h"
 
 __C.REAL_WINDPARKS.TEST = ConfigNamespace()
 __C.REAL_WINDPARKS.TEST.START_TIME = "20230101"
-__C.REAL_WINDPARKS.TEST.END_TIME = "20230104"
+__C.REAL_WINDPARKS.TEST.END_TIME = "20231231"
 __C.REAL_WINDPARKS.TEST.FREQUENCY = "24h"
