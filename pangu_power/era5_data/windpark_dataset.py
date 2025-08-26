@@ -11,7 +11,7 @@ import torch
 from torch.utils.data import Dataset
 from datetime import datetime, timedelta
 import warnings
-
+from pangu_power.era5_data.config import cfg
 
 class WindParkDataset(Dataset):
     """Dataset for wind park generation data with ERA5 weather data."""
@@ -57,8 +57,7 @@ class WindParkDataset(Dataset):
         # windparks_with_values_in_2015 = ['48WSTN00000RREWF', '48WSTN0000BOWLWY', '48WSTN0000BURBWH', '48WSTN0000GNFSWJ', '48WSTN0000GRGBW9', '48WSTN0000GYMRWD', '48WSTN0000LARYWP', '48WSTN0000LNCSW1', '48WSTN0000WDNSOV', '48WSTN0000WLNYWV']
 
         # windparks_to_exclude = ["TKWFL", "STATKRA1", "DONG001", "GYMOWL"]
-        valid_windparks = ['ABERDEEN', 'DONG009', 'BOWL001', 'DONG010', 'DUDGEON', 'EAOWIND', 'GALOWFL', 'GGOWL', 'DONG005', 'DONG013', 'HMBRWNDL', 'HYWINDSC', 'LINCSWFL', 'LAOWF', 'ORMONDE', 'DONG011', 'RAMPION', 'ROBINRIG', 'DONG003', 'DONG012', 'MWLWODS1', 'DONG008']
-        self.windpark_data = xr.open_zarr(filepath_windpark).sel(resource_mRID=valid_windparks)
+        self.windpark_data = xr.open_zarr(filepath_windpark).sel(resource_mRID=cfg.REAL_WINDPARKS.VALID_WINDPARKS)
         
         # Create coordinate mapping for wind parks
         self._setup_windpark_coordinates()
