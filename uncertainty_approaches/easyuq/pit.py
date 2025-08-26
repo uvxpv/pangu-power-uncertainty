@@ -6,7 +6,8 @@ import pandas as pd
 import xarray as xr
 import matplotlib.pyplot as plt
 from isodisreg import idr
-from uncertainty_approaches.easyuq.run_euq import load_zarr_data, load_lsm_for_easyuq, get_valid_lsm_indices
+from pangu_power.era5_data.config import cfg
+from uncertainty_approaches.easyuq.run_euq import load_zarr_data, load_lsm_for_easyuq, get_valid_lsm_indices, get_valid_windpark_indices
 import multiprocessing as mp
 
 def run_pit_gridwise(
@@ -63,10 +64,10 @@ def worker_pit_batch(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--zarr_dir",    type=str,   default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/Test_Batches.zarr")
-    p.add_argument("--split_ratio", type=float, default=0.8)
+    p.add_argument("--zarr_dir",    type=str,   default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/inference_patch_lora_6h.zarr")
+    p.add_argument("--split_ratio", type=float, default=0.5)
     p.add_argument("--n_batches",   type=int,   default=16)
-    p.add_argument("--output_dir",  type=str,   default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/easyuq/")
+    p.add_argument("--output_dir",  type=str,   default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/easyuq/real_data")
     args = p.parse_args()
 
     # 1) load data
@@ -75,13 +76,15 @@ if __name__ == "__main__":
     split_idx     = int(args.split_ratio * T)
     test_length   = T - split_idx
 
-    # 2) pick sea points
+    # 2) pick only windpark points that are on sea according to LSM
     lsm = load_lsm_for_easyuq(device="cpu")
-    valid = get_valid_lsm_indices(lsm)
-    print(f"{len(valid)} sea‐points to process")
+    valid_lsm_indices = get_valid_lsm_indices(lsm)
+    windpark_indices = get_valid_windpark_indices(xr.open_zarr(cfg.REAL_WINDPARKS.DATA_PATH))
+    indices = [idx for idx in windpark_indices if idx in valid_lsm_indices]
+    print(f"{len(indices)} windpark sea‐points to process")
 
     # 3) prepare multiprocessing batches
-    batches = np.array_split(valid, args.n_batches)
+    batches = np.array_split(indices, args.n_batches)
     jobs    = [(forecasts, targets, b, split_idx) for b in batches]
     pit_arr = np.full((test_length, n_lat, n_lon), np.nan, dtype=np.float32)
 
@@ -124,5 +127,8 @@ if __name__ == "__main__":
           "lon":  xr.open_zarr(args.zarr_dir)["lon"],
         }
     )
-    ds.to_zarr(os.path.join(args.output_dir, "easyuq_pit.zarr"), mode="w")
-    print(f"saved EasyUQ-PIT results to {os.path.join(args.output_dir, 'easyuq_pit.zarr')}") 
+    os.makedirs(args.output_dir, exist_ok=True)
+    timestamp = time.strftime("%Y%m%d_%H%M%S")
+    out_path = os.path.join(args.output_dir, f"easyuq_pit_{timestamp}.zarr")
+    ds.to_zarr(out_path, mode="w", consolidated=True)
+    print(f"saved EasyUQ-PIT results to {out_path}")

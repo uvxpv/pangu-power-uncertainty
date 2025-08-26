@@ -179,6 +179,29 @@ def get_valid_lsm_indices(lsm: np.ndarray) -> list[tuple[int, int]]:
     """Efficiently find all (lat, lon) indices where LSM == 1."""
     return list(zip(*np.where(lsm == 1)))
 
+def get_valid_windpark_indices(windpark_data: xr.Dataset) -> list[tuple[int, int]]:
+    """
+    -load all lat, lon pairs from the windpark data
+    -convert the longitude to 0-360 format
+    -find the nearest era5 grid point to the windpark
+    -return the indices of those grid points
+    """
+    era5_data = xr.open_zarr(cfg.ERA5_PATH)
+    # exclude messy/ noisy windparks from dataset
+    windpark_data = windpark_data.sel(resource_mRID=cfg.REAL_WINDPARKS.VALID_WINDPARKS)
+    lat = windpark_data.latitude.values
+    lon = windpark_data.longitude.values
+    lon = xr.where(lon < 0, lon + 360, lon)
+    era5_lats = era5_data.latitude.values
+    era5_lons = era5_data.longitude.values
+    wp_to_grid = {}
+    for i, (lat, lon) in enumerate(zip(lat, lon)):
+        if not np.isnan(lat) and not np.isnan(lon):
+            lat_idx = np.argmin(np.abs(era5_lats - lat))
+            lon_idx = np.argmin(np.abs(era5_lons - lon))
+            wp_to_grid[i] = (lat_idx, lon_idx)
+    return set(wp_to_grid.values()) # return a set of unique grid points
+
 
 def get_expected_value(prediction, q_steps = 0.001):
     quantiles = np.arange(q_steps, 1, q_steps)
@@ -223,15 +246,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--zarr_dir",
         type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/Test_Batches.zarr",
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/inference_patch_lora_6h.zarr",
         help="Directory containing forecast zarr files",
     )
-    parser.add_argument("--lat_idx", type=int, default=70)
-    parser.add_argument("--lon_idx", type=int, default=0)
-    parser.add_argument("--split_ratio", type=float, default=0.8)
-    parser.add_argument("--lsm_path", type=str, default=cfg.LSM_PATH, help="Optional: Path to land-sea mask zarr")
+    parser.add_argument("--split_ratio", type=float, default=0.5)
     parser.add_argument("--q_steps", type=float, default=0.01, help="Quantile steps for EasyUQ")
-    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/easyuq", help="Output directory")
+    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/easyuq/real_data", help="Output directory")
 
     args = parser.parse_args()
     # ToDo: later increase to the real dataset, for now just use the first 20 forecasts and targets
@@ -247,12 +267,15 @@ if __name__ == "__main__":
 
 
     valid_lsm_indices = get_valid_lsm_indices(load_lsm_for_easyuq(device="cpu"))
-    number_of_grid_points = len(valid_lsm_indices)
+    windpark_indices = get_valid_windpark_indices(xr.open_zarr(cfg.REAL_WINDPARKS.DATA_PATH))
+    print("windpark_indices", windpark_indices)
+    windpark_indices_on_lsm = [idx for idx in windpark_indices if idx in valid_lsm_indices]
+    number_of_grid_points = len(windpark_indices_on_lsm)
     print(f"Running EasyUQ on {number_of_grid_points} grid points")
     n_proc = int(len(os.sched_getaffinity(0)))
     print(f"Running EasyUQ on {n_proc} processes")
 
-    batches = np.array_split(valid_lsm_indices, 8)
+    batches = np.array_split(windpark_indices_on_lsm, 8)
     print(f"Running EasyUQ on {len(batches)} batches")
     jobs = [(forecasts, targets, batch, split_idx, args.q_steps) for batch in batches]
 
