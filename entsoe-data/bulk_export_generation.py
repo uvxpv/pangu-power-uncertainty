@@ -43,6 +43,8 @@ from entsoe import EntsoePandasClient
 from entsoe.exceptions import NoMatchingDataError
 from dotenv import load_dotenv
 import xml.etree.ElementTree as ET
+import requests
+from urllib.parse import urlencode
 
 # -----------------------------
 # Token loading
@@ -332,9 +334,7 @@ def polite_request_with_retries(
             return func(*args, **kwargs)
         except NoMatchingDataError:
             # Acceptable: no data for the requested chunk. Do not retry unless explicitly requested.
-            print("we fail here")
             if raise_on_no_data:
-                print("we raise here")
                 raise
             return None
         except Exception as exc:  # pragma: no cover
@@ -347,6 +347,15 @@ def polite_request_with_retries(
             print(f"Connection Error, retrying in {backoff_time} seconds")
             safe_sleep(backoff_time)
 
+
+def direct_request(params):
+    base_url = "https://web-api.tp.entsoe.eu/api"
+    url = f"{base_url}?{urlencode(params)}&securityToken={get_entsoe_token()}"
+    payload = {}
+    headers = {}
+
+    response = requests.request("GET", url, headers=headers, data=payload)
+    return response
 
 def export_zone_psr(
     client: EntsoePandasClient,
@@ -369,7 +378,8 @@ def export_zone_psr(
          # end.strftime("%Y-%m-%d"),
     }
     xml_response = polite_request_with_retries(
-        client._lucca_base_request,
+        direct_request,
+        # client._lucca_base_request,
         params=params,
         raise_on_no_data=False,
     )  # type: ignore[attr-defined]
@@ -436,10 +446,10 @@ def export_zone_psr(
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Bulk export ENTSO-E generation per plant to Zarr")
-    p.add_argument("--zones", nargs="+", default="10YDK-1--------W", help="One or more bidding zone EIC codes, e.g. 10YGB----------A")
-    p.add_argument("--psr", nargs="+", default=["B18", "B19"], help="PSR types, B18 (offshore wind) or B19 (onshore wind) or both")
-    p.add_argument("--start", default="2015-01-01", help="Start date YYYY-MM-DD (UTC)")
-    p.add_argument("--end", default="2020-09-20", help="End date YYYY-MM-DD (UTC)")
+    p.add_argument("--zones", nargs="+", default="10YBE----------2", help="One or more bidding zone EIC codes, e.g. 10YGB----------A")
+    p.add_argument("--psr", nargs="+", default=["B18"], help="PSR types, B18 (offshore wind) or B19 (onshore wind) or both")
+    p.add_argument("--start", default="2021-01-01", help="Start date YYYY-MM-DD (UTC)")
+    p.add_argument("--end", default="2024-01-01", help="End date YYYY-MM-DD (UTC)")
     p.add_argument("--chunk-days", type=int, default=100, help="Chunk size in days for API queries")
     p.add_argument("--sleep-sec", type=float, default=2.0, help="Sleep seconds between API calls (politeness)")
     p.add_argument("--out-dir", type=Path, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs", help="Output base directory for Zarr stores")
