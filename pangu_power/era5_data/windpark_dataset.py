@@ -94,24 +94,26 @@ class WindParkDataset(Dataset):
         """Load ERA5 upper and surface data."""
         era5_data = xr.open_zarr(filepath)
 
-        variable_mapping = {
-            "geopotential": "z",
-            "specific_humidity": "q",
-            "temperature": "t",
-            "u_component_of_wind": "u",
-            "v_component_of_wind": "v",
-            "mean_sea_level_pressure": "msl",
-            "10m_u_component_of_wind": "u10",
-            "10m_v_component_of_wind": "v10",
-            "2m_temperature": "t2m",
-        }
+        # the mapping/renaming is only needed when loading from intial era5 path in the config file
+        # in the new one the names are already inplace 
+        # variable_mapping = {
+        #     "geopotential": "z",
+        #     "specific_humidity": "q",
+        #     "temperature": "t",
+        #     "u_component_of_wind": "u",
+        #     "v_component_of_wind": "v",
+        #     "mean_sea_level_pressure": "msl",
+        #     "10m_u_component_of_wind": "u10",
+        #     "10m_v_component_of_wind": "v10",
+        #     "2m_temperature": "t2m",
+        # }
         
         # Split into upper and surface variables
         upper_vars = ["z", "q", "t", "u", "v"]
         surface_vars = ["msl", "u10", "v10", "t2m"]
 
         # Select and rename variables according to the mapping
-        era5_data = era5_data[list(variable_mapping.keys())].rename(variable_mapping)
+        # era5_data = era5_data[list(variable_mapping.keys())].rename(variable_mapping)
         
         era5_upper = era5_data[upper_vars]
         era5_surface = era5_data[surface_vars]
@@ -137,6 +139,7 @@ class WindParkDataset(Dataset):
         era5_lons = self.era5_surface.longitude.values
         
         # Create mapping from wind parks to nearest ERA5 grid points
+        # map from windpark index to grid index, e.g. {0: (131, 1432),...}
         self.wp_to_grid = {}
         for i, (lat, lon) in enumerate(zip(self.wp_lats, self.wp_lons)):
             if not np.isnan(lat) and not np.isnan(lon):
@@ -146,6 +149,15 @@ class WindParkDataset(Dataset):
                 self.wp_to_grid[i] = (lat_idx, lon_idx)
             else:
                 self.wp_to_grid[i] = None
+
+        # Group wind parks that fall onto the same ERA5 grid point
+        # e.g.  {(144, 1426): [14, 18, 20],...} maps the different wind parks to the same grid point, so just wp_to_grid with interchanged keys and values
+        self.grid_to_wps = {}
+        for wp_idx, grid_idx in self.wp_to_grid.items():
+            if grid_idx is not None:
+                if grid_idx not in self.grid_to_wps:
+                    self.grid_to_wps[grid_idx] = []
+                self.grid_to_wps[grid_idx].append(wp_idx) # filling the array with the windpark indices for each grid point
                 
     def _get_windpark_generation(self, time: pd.Timestamp) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -186,16 +198,24 @@ class WindParkDataset(Dataset):
                 
         return capacity_factors.astype(np.float32), mask.astype(np.float32)
     
-    def _windpark_to_grid(self, wp_data: np.ndarray, wp_mask: np.ndarray) -> np.ndarray:
+    def _windpark_to_grid(self, wp_data: np.ndarray, wp_mask: np.ndarray, onlyMasks: bool = False) -> np.ndarray:
         """
         Map wind park data to ERA5 grid.
-        
+        can be used in two types of ways with different inputs:
+        - wp_data: capacity factors, wp_mask: availability mask
+        - when using an capacity factor array and a mask, the mask is used to filter the capacity factors and the result is a grid with the capacity factors of the available wind parks
+        - when inputing the mask for wp_data as well, the result is a grid with the availability mask of the wind parks
         Parameters
         ----------
         wp_data : np.ndarray
-            Wind park capacity factors (shape: n_windparks,)
+            Wind park capacity factors (shape: n_windparks,), e.g. [0.5, 0.3, 0.2, ...]
         wp_mask : np.ndarray
-            Availability mask (shape: n_windparks,)
+            Availability mask (shape: n_windparks,), e.g. [1, 1, 1, ...]
+        aggregate : str
+            Aggregation to use when multiple wind parks share a grid point.
+            Supported values:
+                - "mean": average capacity factor across available wind parks
+                - "any": grid cell is 1 if any wind park has data (for masks)
             
         Returns
         -------
@@ -203,16 +223,25 @@ class WindParkDataset(Dataset):
             Data on ERA5 grid (shape: 1, lat, lon)
         """
         # Get ERA5 grid dimensions
-        n_lat = len(self.era5_surface.latitude)
-        n_lon = len(self.era5_surface.longitude)
+        n_lat = len(self.era5_surface.latitude) # 721
+        n_lon = len(self.era5_surface.longitude) # 1440
         
         # Initialize grid with zeros
         grid_data = np.zeros((1, n_lat, n_lon), dtype=np.float32)
         
-        # Map wind park data to grid
-        for wp_idx, (lat_idx, lon_idx) in self.wp_to_grid.items():
-            if lat_idx is not None and wp_mask[wp_idx] > 0:
-                grid_data[0, lat_idx, lon_idx] = wp_data[wp_idx]
+        # Map wind park data to grid by aggregating multiple parks on the same grid cell
+        # grid_to_wps is a dict of (lat_idx, lon_idx): [wp_indices], e.g. {(144, 1426): [14, 18, 20],...}
+        for (lat_idx, lon_idx), wp_indices in self.grid_to_wps.items():
+            # Consider only wind parks with available data at this timestep
+            valid_indices = [i for i in wp_indices if wp_mask[i] > 0]
+            if not valid_indices:
+                continue
+            if onlyMasks == True:
+                grid_data[0, lat_idx, lon_idx] = 1.0
+            else:  # default to mean
+                values = [wp_data[i] for i in valid_indices]
+                # average capacity factor across available wind parks
+                grid_data[0, lat_idx, lon_idx] = np.float32(np.mean(values))
                 
         return grid_data
 
@@ -293,14 +322,17 @@ class WindParkDataset(Dataset):
         target_upper, target_surface = self._xr_era5_to_numpy(target_upper_ds, target_surface_ds)
         
         # Get wind park generation data
+        # here we get 2 arrays of shape (22,), indicating the indices and corresponding capacity factors of the wind parks at the given time
+        # zeros only appear if the capacity / or generation is not well defined
         input_wp_gen, input_wp_mask = self._get_windpark_generation(start_time)
         target_wp_gen, target_wp_mask = self._get_windpark_generation(end_time)
         
         # Map to ERA5 grid
-        input_power = self._windpark_to_grid(input_wp_gen, input_wp_mask)
-        target_power = self._windpark_to_grid(target_wp_gen, target_wp_mask)
-        input_mask = self._windpark_to_grid(input_wp_mask, input_wp_mask)
-        target_mask = self._windpark_to_grid(target_wp_mask, target_wp_mask)
+        # use the index <-> windpark maps to map the capacity factors to the whole 721x1440 grid
+        input_power = self._windpark_to_grid(input_wp_gen, input_wp_mask, onlyMasks=False)
+        target_power = self._windpark_to_grid(target_wp_gen, target_wp_mask, onlyMasks=False)
+        input_mask = self._windpark_to_grid(input_wp_mask, input_wp_mask, onlyMasks=True)
+        target_mask = self._windpark_to_grid(target_wp_mask, target_wp_mask, onlyMasks=True)
         
         # Time strings
         periods = (start_time.strftime("%Y%m%d%H"), end_time.strftime("%Y%m%d%H"))
