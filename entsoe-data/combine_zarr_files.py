@@ -185,17 +185,21 @@ def _sanitize_for_zarr(ds: xr.Dataset, rid_dim: str = "resource_mRID") -> xr.Dat
                     da = da.compute()
             except Exception:
                 pass
-            # Try numeric first
-            try:
-                da_num = xr.apply_ufunc(pd.to_numeric, da, kwargs={"errors": "coerce"})
-                fixed_vars[safe_name] = da_num.astype("float32")
-                continue
-            except Exception:
-                pass
-            # Fallback to unicode strings
-            da_str = da.astype(str)
-            da_str.data = np.asarray(da_str.data, dtype="U")
-            fixed_vars[safe_name] = da_str
+            # Heuristic: if the variable name suggests categorical/text (e.g., names/ids), keep as string
+            name_hint = str(safe_name).lower() if isinstance(safe_name, str) else ""
+            if any(hint in name_hint for hint in ["name", "names", "id", "mrid", "plant", "label", "unit", "country", "region"]):
+                da_str = da.astype(str)
+                da_str.data = np.asarray(da_str.data, dtype="U")
+                fixed_vars[safe_name] = da_str
+            else:
+                # Try numeric first; if it fails, store as unicode strings
+                try:
+                    da_num = xr.apply_ufunc(pd.to_numeric, da, kwargs={"errors": "coerce"})
+                    fixed_vars[safe_name] = da_num.astype("float32")
+                except Exception:
+                    da_str = da.astype(str)
+                    da_str.data = np.asarray(da_str.data, dtype="U")
+                    fixed_vars[safe_name] = da_str
         else:
             fixed_vars[safe_name] = da
 
