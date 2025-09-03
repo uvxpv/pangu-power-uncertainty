@@ -22,7 +22,7 @@ class WindParkDataset(Dataset):
         filepath_windpark: str,
         startDate: str = "20150101",
         endDate: str = "20200920",
-        freq: str = "6h",
+        freq: str = "24h",
         horizon: int = 24,
         seed: int = 1234,
     ) -> None:
@@ -53,11 +53,11 @@ class WindParkDataset(Dataset):
         self.era5_upper, self.era5_surface = self._load_era5_data(filepath_era5)
         
         # Load wind park data
-        # TODO: remove this once we have all windparks in the dataset for a long enough timespan
-        # windparks_with_values_in_2015 = ['48WSTN00000RREWF', '48WSTN0000BOWLWY', '48WSTN0000BURBWH', '48WSTN0000GNFSWJ', '48WSTN0000GRGBW9', '48WSTN0000GYMRWD', '48WSTN0000LARYWP', '48WSTN0000LNCSW1', '48WSTN0000WDNSOV', '48WSTN0000WLNYWV']
-
-        # windparks_to_exclude = ["TKWFL", "STATKRA1", "DONG001", "GYMOWL"]
-        self.windpark_data = xr.open_zarr(filepath_windpark).sel(resource_mRID=cfg.REAL_WINDPARKS.VALID_WINDPARKS)
+        windparks_to_exclude = cfg.REAL_WINDPARKS.EXCLUDE_WINDPARKS
+        self.windpark_data = xr.open_zarr(filepath_windpark)
+        valid_windparks = self.windpark_data.resource_mRID.values
+        valid_windparks = [wp for wp in valid_windparks if wp not in windparks_to_exclude]
+        self.windpark_data = self.windpark_data.sel(resource_mRID=valid_windparks)
         
         # Create coordinate mapping for wind parks
         self._setup_windpark_coordinates()

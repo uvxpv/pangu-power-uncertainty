@@ -74,8 +74,8 @@ __C.PG.USE_LSM = True
 
 __C.PG.TRAIN = ConfigNamespace()
 __C.PG.TRAIN.EPOCHS = 50
-__C.PG.TRAIN.LR = 1e-4  # 5e-6  # 5e-4
-__C.PG.TRAIN.WEIGHT_DECAY = 1e-4  # 3e-6
+__C.PG.TRAIN.LR = 1e-5  # 5e-6  # 5e-4
+__C.PG.TRAIN.WEIGHT_DECAY = 3e-4  # 3e-6
 __C.PG.TRAIN.START_TIME = "20160101"
 __C.PG.TRAIN.END_TIME = "20161226"
 __C.PG.TRAIN.FREQUENCY = "24h"
@@ -101,7 +101,7 @@ __C.PG.TEST.BATCH_SIZE = 1
 __C.PG.TEST.USE_LSM = __C.PG.USE_LSM
 
 # Shorten training for testing purposes
-__C.PG.TRAIN.EPOCHS = 50                 
+__C.PG.TRAIN.EPOCHS = 50  
 # __C.PG.TRAIN.END_TIME = "20160102"
 # __C.PG.VAL.END_TIME = "20170108"
 # __C.PG.TEST.END_TIME = "20180108"
@@ -126,7 +126,7 @@ __C.POWER = ConfigNamespace()
 __C.POWER.USE_CHECKPOINT = True
 # If POWER.USE_CHECKPOINT == True: Select the checkpoint to start the training from. The model is loaded from the checkpoint.
 # use patchrecovery with upsample checkpoint, but train lora+patchrecovery from here on the real windparks from uk
-__C.POWER.CHECKPOINT =  "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/lora_2_4_/models/best_model.pth"
+__C.POWER.CHECKPOINT =  "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/use_upsample_pretrain/models/best_model.pth"
 # Specify the type of model to be initialized, must match the model type in the checkpoint
 # Can be:
 # - PanguPowerPatchRecovery: Replaces the patch recovery layer of pangu with a new convolution that aims to predict power
@@ -138,7 +138,7 @@ __C.POWER.MODEL_TYPE = "PanguPowerPatchRecovery"
 
 # ***** LORA *****
 # Contains hyperparameters for LORA. Works best with MODEL_TYPE="PanguPowerPatchRecovery".
-__C.POWER.LORA = True  # Whether to use LORA. If POWER.USE_CHECKPOINT == True, the checkpoint must have been trained with LORA, too. Only if we load a 
+__C.POWER.LORA = False  # Whether to use LORA. If POWER.USE_CHECKPOINT == True, the checkpoint must have been trained with LORA, too. Only if we load a 
 
 __C.LORA = ConfigNamespace()
 __C.LORA.R = 1
@@ -221,24 +221,24 @@ __C.POWER_CURVE_OFFSHORE_kW = {
 
 # IFS Dataset
 __C.IFS_PATH = "/lsdf/kit/imk-tro/projects/MOD/Gruppe_Grams/nk2448/2023_FourCastNet/Pangu"
-__C.IFS_UPPER_VARIABLES = ["Z","T","Q","U","V"]
+__C.IFS_UPPER_VARIABLES = ["Z","Q","T","U","V"]
 __C.IFS_SURFACE_VARIABLES = ['MSL', 'U10M', 'V10M', 'T2M']
 
 # Real Windpark Data
 __C.REAL_WINDPARKS = ConfigNamespace()
-__C.REAL_WINDPARKS.VALID_WINDPARKS = ['ABERDEEN', 'DONG009', 'BOWL001', 'DONG010', 'DUDGEON', 'EAOWIND', 'GALOWFL', 'GGOWL', 'DONG005', 'DONG013', 'HMBRWNDL', 'HYWINDSC', 'LINCSWFL', 'LAOWF', 'ORMONDE', 'DONG011', 'RAMPION', 'ROBINRIG', 'DONG003', 'DONG012', 'MWLWODS1', 'DONG008']
-__C.REAL_WINDPARKS.DATA_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/doi_10_5061_dryad_w6m905qzk__v20250417/windparks_generation.zarr"
+__C.REAL_WINDPARKS.EXCLUDE_WINDPARKS = ['DONG001', 'GYMOWL', 'STATKRA1', 'TKWFL']
+__C.REAL_WINDPARKS.DATA_PATH ='/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs/combined/windparks_generation_2021_2023_combined.zarr' # "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/doi_10_5061_dryad_w6m905qzk__v20250417/windparks_generation.zarr"
 __C.REAL_WINDPARKS.TRAIN = ConfigNamespace()
 __C.REAL_WINDPARKS.TRAIN.START_TIME = "20210101"
 __C.REAL_WINDPARKS.TRAIN.END_TIME = "20211231"
-__C.REAL_WINDPARKS.TRAIN.FREQUENCY = "6h"
+__C.REAL_WINDPARKS.TRAIN.FREQUENCY = "24h" # can currently not be set below 24h, as we don't have the data for that
 
 __C.REAL_WINDPARKS.VAL = ConfigNamespace()
-__C.REAL_WINDPARKS.VAL.START_TIME = "20220101"
-__C.REAL_WINDPARKS.VAL.END_TIME = "20221231"
-__C.REAL_WINDPARKS.VAL.FREQUENCY = "48h"
+__C.REAL_WINDPARKS.VAL.START_TIME = "20230101"
+__C.REAL_WINDPARKS.VAL.END_TIME = "20230110"
+__C.REAL_WINDPARKS.VAL.FREQUENCY = "24h"
 
 __C.REAL_WINDPARKS.TEST = ConfigNamespace()
 __C.REAL_WINDPARKS.TEST.START_TIME = "20230101"
 __C.REAL_WINDPARKS.TEST.END_TIME = "20231231"
-__C.REAL_WINDPARKS.TEST.FREQUENCY = "24h"
+__C.REAL_WINDPARKS.TEST.FREQUENCY = "48h"

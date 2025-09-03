@@ -578,7 +578,7 @@ def create_ifs_dataloader(
             num_workers=0,
             pin_memory=False,
         )
-    train_sampler = DistributedSampler(dataset, shuffle=True, drop_last=True)
+    train_sampler = DistributedSampler(dataset, shuffle=False, drop_last=True)
     return DataLoader(
         dataset=dataset,
         batch_size=batch_size,
