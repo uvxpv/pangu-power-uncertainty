@@ -6,7 +6,9 @@ Training on data up to 2018, validation on 2019, test on 2020
 import os
 from argparse import Namespace
 import torch
+from torch.optim import AdamW
 from torch.optim.adam import Adam
+from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.data.distributed import DistributedSampler
 from torch.distributed import  destroy_process_group
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -44,7 +46,7 @@ def create_windpark_dataloaders(
     """
     # Wind park data paths
     windpark_data_path = cfg.REAL_WINDPARKS.DATA_PATH
-    era5_path = cfg.ERA5_PATH
+    era5_path = cfg.ERA5_PATH_21_22_23
     
     # Create datasets with proper date splits
     train_dataset = WindParkDataset(
@@ -186,11 +188,19 @@ def main_windpark(
         model._set_static_graph()
     
     # Setup optimizer and scheduler
-    optimizer = Adam(
+    optimizer = AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
-        lr=cfg.PG.TRAIN.LR,
-        weight_decay=cfg.PG.TRAIN.WEIGHT_DECAY,
+        weight_decay=2e-4,
+        lr=3e-5, # 1e-5 to5e-5
+        betas=(0.9, 0.999),
     )
+    # Elias Setup
+    #     optimizer = Adam(
+    #     filter(lambda p: p.requires_grad, model.parameters()),
+    #     lr=cfg.PG.TRAIN.LR,
+    #     weight_decay=cfg.PG.TRAIN.WEIGHT_DECAY,
+    # )
+
 
     if rank == 0:
         msg = "\n"
@@ -203,17 +213,22 @@ def main_windpark(
 
     torch.set_num_threads(cfg.GLOBAL.NUM_THREADS)
 
-    milestones = [25, 50]
-    lr_scheduler = torch.optim.lr_scheduler.MultiStepLR(
-        optimizer, milestones=milestones, gamma=0.5
-    )
+    # Elias Setup
+    # milestones = [25, 50]
+    # lr_scheduler = torch.optim.lr_scheduler.MultiStepLR(
+    #     optimizer, milestones=milestones, gamma=0.5
+    # )
+
+    lr_scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5,
+                              patience=1, min_lr=1e-6, verbose=True)
 
     start_epoch = args.start_epoch
-    # Manually step the scheduler to the correct epoch
-    if start_epoch > 1:
-        for epoch in range(start_epoch - 1):
-            print(f"Step: {epoch}")
-            lr_scheduler.step(epoch)
+    # Elias Setup
+    # # # Manually step the scheduler to the correct epoch
+    # if start_epoch > 1:
+    #     for epoch in range(start_epoch - 1):
+    #         print(f"Step: {epoch}")
+    #         lr_scheduler.step(epoch)
     
     # Train the model
     model = train(

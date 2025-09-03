@@ -314,7 +314,10 @@ def train(
     nn.Module
         The best model based on validation loss.
     """
-    criterion = nn.L1Loss(reduction="none")
+    # Elias Setup
+    # criterion = nn.L1Loss(reduction="none")
+    criterion = torch.nn.SmoothL1Loss(beta=0.02)
+
     epochs = cfg.PG.TRAIN.EPOCHS
     best_loss = float("inf")
     epochs_since_last_improvement = 0
@@ -341,8 +344,8 @@ def train(
             i,
             use_windpark_mask,
         )
-
-        lr_scheduler.step()
+        # Elias Setup
+        # lr_scheduler.step()
 
         if rank == 0 and i % cfg.PG.TRAIN.SAVE_INTERVAL == 0:
             save_model_checkpoint(model, optimizer, lr_scheduler, res_path, i)
@@ -373,6 +376,9 @@ def train(
                 i,
                 use_windpark_mask,
             )
+
+            lr_scheduler.step(val_loss)
+            print(f"Learning rate: {lr_scheduler.get_last_lr()}")
 
             # Set best loss
             if val_loss < best_loss:
@@ -501,6 +507,8 @@ def train_one_epoch(
         optimizer.zero_grad()
         model.train()
         scaled_loss.backward()
+        torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
+
         optimizer.step()
 
     if world_size > 1:
@@ -522,7 +530,7 @@ def train_one_epoch(
 def save_model_checkpoint(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    lr_scheduler: torch.optim.lr_scheduler.MultiStepLR,
+    lr_scheduler: torch.optim.lr_scheduler.ReduceLROnPlateau, # torch.optim.lr_scheduler.MultiStepLR, # Elias Setup
     res_path: str,
     epoch: int,
     type: str = "train",
@@ -572,7 +580,7 @@ def save_model_checkpoint(
 def validate(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    lr_scheduler: torch.optim.lr_scheduler.MultiStepLR,
+    lr_scheduler: torch.optim.lr_scheduler.ReduceLROnPlateau, # torch.optim.lr_scheduler.MultiStepLR, # Elias Setup
     val_loader: torch.utils.data.DataLoader,
     criterion: nn.Module,
     aux_constants: Dict[str, torch.Tensor],
