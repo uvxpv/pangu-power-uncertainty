@@ -6,22 +6,29 @@ Based on the random_noise_perturbation notebook approach.
 
 import os
 import sys
+sys.path.append('/home/hk-project-ftp/ls4711/pangu-power-uncertainty')
 import numpy as np
 import xarray as xr
 import zarr
 from dask.diagnostics import ProgressBar
 import properscoring as ps
 from datetime import datetime
+import time
+import pangu_power.era5_data.config as cfg
+import argparse
 
 # Add project root to path
-sys.path.append('/home/hk-project-ftp/ls4711/pangu-power-uncertainty')
-from uncertainty_approaches.easyuq.run_euq import get_valid_lsm_indices, load_lsm_for_easyuq
+from uncertainty_approaches.easyuq.run_euq import get_valid_lsm_indices, load_lsm_for_easyuq, get_valid_windpark_indices
 
 def main():
-    # Configuration
-    input_zarr = '/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/IFS_1753639591.zarr'
-    output_zarr = '/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/IFS_crps2.zarr'
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--use_windpark_indices', type=bool, default=False)
+    args = parser.parse_args()
+    use_windpark_indices = args.use_windpark_indices
     
+    # Configuration
+    input_zarr = '/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/ifs-pertubation/IFS_1756565313.zarr'
+    output_zarr = f'/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/real_data/IFS_{time.time()}_crps_windpark.zarr'
     # Create output directory
     os.makedirs(os.path.dirname(output_zarr), exist_ok=True)
     
@@ -37,7 +44,13 @@ def main():
     
     print("Loading land-sea mask...")
     lsm = load_lsm_for_easyuq(device="cpu")
-    valid_lsm_indices = get_valid_lsm_indices(lsm)
+    lsm_indices = get_valid_lsm_indices(lsm)
+    if use_windpark_indices:
+        windpark_indices = get_valid_windpark_indices(xr.open_zarr(cfg.__C.REAL_WINDPARKS.DATA_PATH))
+        # speed up using numpy
+        valid_lsm_indices = [idx for idx in windpark_indices if idx in lsm_indices]
+    else:
+        valid_lsm_indices = lsm_indices
     print(f"Found {len(valid_lsm_indices)} valid sea points")
     
     # Use the same efficient approach as your notebook
@@ -121,7 +134,7 @@ def main():
     
     # Add global attributes
     output_ds.attrs = {
-        'title': 'CRPS from IFS Ensemble',
+        'title': 'CRPS from Ensemble Forecasts',
         'source': 'Computed from ensemble forecasts using properscoring.crps_ensemble',
         'creation_date': datetime.now().isoformat(),
         'input_file': input_zarr,
