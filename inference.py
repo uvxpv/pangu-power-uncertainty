@@ -9,19 +9,20 @@ from pangu_power.models.train_power import model_inference_power, load_land_sea_
 import xarray as xr
 import numpy as np
 from datetime import datetime
+import time
 from pangu_power.finetune.finetune_power import ddp_setup
 from torch.distributed import destroy_process_group
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/patch_lora_6h/models/best_model.pth", help="Path to saved model checkpoint")
+    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/use_upsample_pretrain2/models/best_model.pth", help="Path to saved model checkpoint")
     parser.add_argument("--output_dir", type=str, default="./forecast_output", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=500, help="Number of batches to process")
+    parser.add_argument("--num_batches", type=int, default=1, help="Number of batches to process")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
-    parser.add_argument("--filename", type=str, default="inference_patch_lora_6h", help="Filename to save outputs")
+    parser.add_argument("--filename", type=str, default="test_adding_to_file1756885616", help="Filename to save outputs")
+    parser.add_argument("--resume", action="store_true", default=True, help="Resume adding to existing zarr file instead of overwriting")
     args = parser.parse_args()
-
     try:
         if args.dist:
             rank, world_size, local_rank = ddp_setup()
@@ -43,8 +44,6 @@ if __name__ == "__main__":
         
     model.to(device)
     model.eval()
-    if rank == 0:
-        utils.mkdirs(args.output_dir)
 
     # Sync before all processes start
     if args.dist:
@@ -66,17 +65,28 @@ if __name__ == "__main__":
         distributed=args.dist,
     )
 
+    if rank == 0:
+        if args.resume:
+            out_path = os.path.join(args.output_dir, args.filename + ".zarr")
+            existing_ds = xr.open_zarr(out_path)
+            existing_timestamps = set(existing_ds.time.values)
+            timesteps_to_add = test_loader.dataset.keys
+            common_timesteps = set(timesteps_to_add).intersection(existing_timestamps)
+            already_initialized = True
+            print(f"Resuming inference. Found {len(common_timesteps)} existing timestamps in {out_path}")
+            if len(common_timesteps) > 0:
+                raise ValueError(f"Some timestamps already exist in {out_path}. Please remove them or resume with a different filename.")
+        else:
+            already_initialized = False
+            out_path = os.path.join(args.output_dir, args.filename + "_" + str(int(time.time())) + ".zarr")
+            if os.path.exists(out_path):
+                import shutil
+                shutil.rmtree(out_path)
+
     aux_constants = utils_data.loadAllConstants(device=device)
     lat = test_loader.dataset.era5_surface["latitude"].values
     lon = test_loader.dataset.era5_surface["longitude"].values
 
-    # Rank 0 initializes output path
-    already_initialized = False
-    if rank == 0:
-        out_path = os.path.join(args.output_dir, args.filename + ".zarr")
-        if os.path.exists(out_path):
-            import shutil
-            shutil.rmtree(out_path)
 
     for batch_id, batch in enumerate(test_loader):
         if batch_id >= args.num_batches:
@@ -94,15 +104,12 @@ if __name__ == "__main__":
             output_mask,
         ) = batch
 
-        print(f"Inference batch {batch_id} out of {len(test_loader)/world_size} batches")
+        print(f"Inference batch {batch_id} out of {len(test_loader) - 1} batches")
         input_upper = input_upper.to(device)
         input_surface = input_surface.to(device)
         target_power = target_power.to(device)
 
         forecast = model_inference_power(model, input_upper, input_surface, aux_constants)
-        # store forecast in zarr for all lat, lon not only the lsm ones, and filter later if wanted
-        # lsm_expanded = load_land_sea_mask(forecast.device)
-        # forecast = forecast * lsm_expanded
 
         forecast_np = forecast.squeeze().detach().cpu().numpy()
         target_np = target_power.squeeze().detach().cpu().numpy()
