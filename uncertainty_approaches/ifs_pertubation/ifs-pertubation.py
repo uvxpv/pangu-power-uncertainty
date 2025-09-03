@@ -16,9 +16,9 @@ import time
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-lora/24/models/best_model.pth", help="Path to saved model checkpoint")
-    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=47, help="Number of batches to process")
+    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/lora-conv/24/models/best_model.pth", help="Path to saved model checkpoint")
+    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/ifs-pertubation", help="Directory to save outputs")
+    parser.add_argument("--num_batches", type=int, default=500, help="Number of batches to process, per accelerator")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     args = parser.parse_args()
     time_start = time.time()
@@ -101,19 +101,14 @@ if __name__ == "__main__":
             inp_u = input_upper[m:m+1].to(device, non_blocking=True)
             inp_s = input_surface[m:m+1].to(device, non_blocking=True)
             f = model_inference_power(model, inp_u, inp_s, aux_constants)
-            f = f.squeeze(0)
-            lsm_gpu = load_land_sea_mask(f.device)
-            f = (f * lsm_gpu).detach().cpu().numpy() # sofort zurück auf CPU
+            f = f.squeeze(0).detach().cpu().numpy() # immediately back to CPU
             forecast_list.append(f)
-            del inp_u, inp_s, f, lsm_gpu
+            del inp_u, inp_s, f
             torch.cuda.empty_cache()
 
         forecast_tensor = torch.stack(
             [torch.from_numpy(f).to(device) for f in forecast_list], dim=0
         )      # [50,lat,lon]
-
-        # lsm_expanded = load_land_sea_mask(forecast.device)
-        # forecast_tensor = forecast * lsm_expanded
 
         target_tensor   = target_power.squeeze(0).to(device, non_blocking=True)
 

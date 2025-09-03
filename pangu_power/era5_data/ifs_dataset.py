@@ -19,8 +19,8 @@ class IFS_Dataset(Dataset):
         self.sfc_files = sorted(glob.glob(os.path.join(ifs_path, "fc_pf_*_sfc.nc")))
         assert len(self.pl_files) == len(self.sfc_files), "PL/SFC not equal length!"
         self.upper_vars   = upper_vars
-        self.testvariable = 0
         self.sfc_dataset = xr.open_dataset(self.sfc_files[0])
+        self.pl_dataset = xr.open_dataset(self.pl_files[0])
         self.lat = self.sfc_dataset["lat"].values
         self.lon = self.sfc_dataset["lon"].values
         self.surface_vars = surface_vars
@@ -36,6 +36,8 @@ class IFS_Dataset(Dataset):
         return len(self.pl_files)
     
     def __getitem__(self, idx):
+        # ! is based on assumption that the pressure levels are in descending order, otherwise need to reverse the order, like in EnergyDataset
+        # The files only exists for 2022 for which we have power data as well.
         """
         For a given index idx, the function returns the data stored in the idx-th day file 
         in the format given above in the __init__ function.
@@ -62,9 +64,9 @@ class IFS_Dataset(Dataset):
         start_time_str = start_time.strftime("%Y%m%d%H")
         end_time_str = end_time.strftime("%Y%m%d%H")
 
-        # Instead: for each var in upper_vars, get shape (member,lev,lat,lon)
+        # Instead: for each var in upper_vars, get shape (member, plev,lat,lon)
         upper_arrs = [ upper_dataset[var].values  for var in self.upper_vars ]
-        upper_np = np.stack(upper_arrs, axis=1) # → (n_vars,plev,lat,lon)
+        upper_np = np.stack(upper_arrs, axis=1) # → (member, n_vars,plev,lat,lon), n_vars=5, plev=13
 
         # analog surface: ds_sfc.time is ensemble‐axis
         surface_arrs = [ surface_dataset[var].values for var in self.surface_vars ]

@@ -34,6 +34,7 @@ def calculate_scores(
     lsm_expanded: torch.Tensor,
     mean_power_per_grid_point: torch.Tensor,
     target_time: str,
+    windpark_mask: torch.Tensor = None,
 ) -> Tuple[str, Dict[str, float]]:
     """
     Calculates RMSE, MAE, and ACC scores for power predictions.
@@ -58,9 +59,16 @@ def calculate_scores(
     """
     scores = {}
 
+    # Create combined mask
+    if windpark_mask is not None:
+        # Combine land-sea mask with windpark availability mask
+        combined_mask = (lsm_expanded.squeeze() == 1) & (windpark_mask.squeeze() > 0)
+    else:
+        combined_mask = lsm_expanded.squeeze() == 1
+    
     # Mask outputs and targets
-    output_power_masked = output_power[lsm_expanded.squeeze() == 1]
-    target_power_masked = target_power[lsm_expanded.squeeze() == 1]
+    output_power_masked = output_power[combined_mask]
+    target_power_masked = target_power[combined_mask]
 
     # RMSE
     scores["rmse"] = (
@@ -77,12 +85,8 @@ def calculate_scores(
     target_power_anomaly = target_power - mean_power_per_grid_point
 
     # Mask anomalies
-    output_power_anomaly_masked = output_power_anomaly.squeeze(0)[
-        lsm_expanded.squeeze() == 1
-    ]
-    target_power_anomaly_masked = target_power_anomaly.squeeze(0)[
-        lsm_expanded.squeeze() == 1
-    ]
+    output_power_anomaly_masked = output_power_anomaly.squeeze(0)[combined_mask]
+    target_power_anomaly_masked = target_power_anomaly.squeeze(0)[combined_mask]
 
     # ACC
     scores["acc"] = (
@@ -107,6 +111,7 @@ def test(
     device: torch.device,
     res_path: str,
     logger: logging.Logger,
+    use_windpark_mask: bool = False,
 ) -> None:
     """
     Test the model on the test dataset and calculate RMSE, MAE, and ACC scores.
@@ -123,6 +128,8 @@ def test(
         Path to save the results and visualizations.
     logger : logging.Logger
         Logger for logging test information.
+    use_windpark_mask : bool
+        Whether to use wind park mask from dataset.
 
     Returns
     -------
@@ -137,15 +144,32 @@ def test(
     for id, data in enumerate(test_loader, 0):
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print(f"[{timestamp}] predict on {id}")
-        (
-            input_upper_test,
-            input_surface_test,
-            input_power_test,
-            target_power_test,
-            target_upper_test,
-            target_surface_test,
-            periods_test,
-        ) = data
+        
+        # Handle both regular and windpark dataset formats
+        if use_windpark_mask and len(data) == 9:
+            (
+                input_upper_test,
+                input_surface_test,
+                input_power_test,
+                target_power_test,
+                target_upper_test,
+                target_surface_test,
+                periods_test,
+                input_mask_test,
+                target_mask_test,
+            ) = data
+            target_mask_test = target_mask_test.to(device)
+        else:
+            (
+                input_upper_test,
+                input_surface_test,
+                input_power_test,
+                target_power_test,
+                target_upper_test,
+                target_surface_test,
+                periods_test,
+            ) = data
+            target_mask_test = None
 
         input_upper_test, input_surface_test, target_power_test = (
             input_upper_test.to(device),
@@ -176,6 +200,7 @@ def test(
             target_upper_test,
             target_time,
             png_path,
+            use_windpark_mask=use_windpark_mask,
         )
 
         # Compute test scores
@@ -190,6 +215,7 @@ def test(
             lsm_expanded,
             mean_power_per_grid_point,
             target_time,
+            target_mask_test.squeeze() if target_mask_test is not None else None,
         )
 
         # Update score dictionaries
@@ -327,6 +353,7 @@ def test_baseline(
             lsm_expanded,
             mean_power_per_grid_point,
             target_time,
+            None,  # No windpark mask for baseline testing
         )
 
         # Update score dictionaries

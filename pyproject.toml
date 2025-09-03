@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pangu-power-uncertainty"
+version = "0.0.1"
+requires-python = ">=3.9"
+description = "Monorepo containing pangu_power and uncertainty_approaches"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["pangu_power*", "uncertainty_approaches*"]

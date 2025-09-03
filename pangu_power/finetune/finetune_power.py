@@ -4,7 +4,7 @@ from typing import List
 import torch
 from torch.optim.adam import Adam
 from torch.utils.data.distributed import DistributedSampler
-from torch.distributed import init_process_group, destroy_process_group
+from torch.distributed import init_process_group, destroy_process_group, get_world_size
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch import nn
 from torch.utils import data
@@ -111,25 +111,89 @@ def load_model(device: torch.device) -> torch.nn.Module:
         checkpoint = torch.load(
             cfg.POWER.CHECKPOINT, map_location=device, weights_only=False
         )
-        if isinstance(checkpoint, dict):
-            # Setups LoRA if specified, so that the key names will match. Make sure that checkpoint is also using LoRA in that case
-            if cfg.POWER.LORA:
-                model = _setup_lora(model, req_grad_layers)
-            model.load_state_dict(checkpoint["model"], strict=True)
-        else:  # checkpoint is a full model object
-            model = checkpoint.to(device)
 
-    # Initialize model w/ pangu weights
+        """
+        If the checkpoint is a dictionary (like best_checkpoint.pth), the
+        model architecture must be set up before loading the state dictionary.
+        This allows loading checkpoints that either include or exclude LoRA
+        weights and continuing training with or without LoRA accordingly.  If
+        the checkpoint is a full model object (like best_model.pth), it already
+        contains the correct architecture and requires only moving to the
+        target device.
+        """
+
+        if isinstance(checkpoint, dict):
+            state_dict = checkpoint["model"]
+
+            # Detect LoRA weights
+            ckpt_has_lora = any("lora_" in k for k in state_dict.keys())
+
+            # IMPORTANT: if the checkpoint has LoRA OR you plan to use LoRA now,
+            # you MUST build the same LoRA+modules_to_save structure BEFORE loading.
+            if cfg.POWER.LORA or ckpt_has_lora:
+                # Ensure patch-recovery modules are wrapped as modules_to_save
+                model = _setup_lora(model, req_grad_layers)
+
+                incompatible = model.load_state_dict(state_dict, strict=False)
+                if getattr(incompatible, "missing_keys", None) or getattr(incompatible, "unexpected_keys", None):
+                    print("[load_model] Incompatible keys when loading:")
+                    print("  missing:", getattr(incompatible, "missing_keys", []))
+                    print("  unexpected:", getattr(incompatible, "unexpected_keys", []))
+
+                if not cfg.POWER.LORA:
+                    # You want to train e.g. patch-recovery without LoRA effects, but after loading Lora Checkpoint:
+                    # bake LoRA into the base weights and remove the adapters
+                    try:
+                        model = model.merge_and_unload()
+                    except AttributeError:
+                        # Older peft versions – fallback: require peft>=0.6 for merge_and_unload
+                        raise RuntimeError("PEFT merge_and_unload() not available; please upgrade PEFT.")
+                    # Now set grads only for your patch layer(s)
+                    set_requires_grad(model, req_grad_layers)
+                    # call after set_requires_grad(...)
+                    _debug_print_trainables(model)
+                else:
+                    # You are training with LoRA this run: freeze everything except requested layers if you want
+                    set_requires_grad(model, req_grad_layers)
+
+            else:
+                # No LoRA in ckpt and none desired now – plain load
+                incompatible = model.load_state_dict(state_dict, strict=True)
+                set_requires_grad(model, req_grad_layers)
+
+        else:  # checkpoint is a full model object
+            # Detect LoRA weights in full model checkpoint
+            names = [n for n,_ in model.named_parameters()]
+            ckpt_has_lora = any("lora_" in n for n in names)
+            if ckpt_has_lora and not cfg.POWER.LORA:
+                model = model.merge_and_unload()   # <- bake LoRA into base and drop adapters
+                set_requires_grad(model, req_grad_layers)
+            elif not ckpt_has_lora and cfg.POWER.LORA:
+                model = _setup_lora(model, req_grad_layers)
+            else:
+                model = checkpoint.to(device) # here it doesn't matter what you set in the config file, because the model is already loaded with everything including the set gradient layers
+                set_requires_grad(model, req_grad_layers)
+            
+            _debug_print_trainables(model)
+        # Initialize model w/ pangu weights
     else:
         model.load_pangu_state_dict(device)
-
         if cfg.POWER.LORA:
             model = _setup_lora(model, req_grad_layers)
-
-    # Set requires_grad to True for the specified layers
-    set_requires_grad(model, req_grad_layers)
+        else:
+            set_requires_grad(model, req_grad_layers)
 
     return model
+
+def _debug_print_trainables(model):
+    n_all = n_train = 0
+    for n,p in model.named_parameters():
+        n_all += p.numel()
+        if p.requires_grad:
+            print("TRAINABLE:", n, tuple(p.shape))
+            n_train += p.numel()
+    print(f"[trainable params] {n_train:,} / {n_all:,}")
+
 
 def ddp_setup():
     try:
@@ -336,6 +400,7 @@ def main(
         cfg.PG.HORIZON,
         cfg.PG.VAL.BATCH_SIZE,
         False,
+        args.dist,
     )
 
     model = load_model(device)
@@ -433,6 +498,7 @@ def test_best_model(args: argparse.Namespace, local_rank: str) -> None:
         device=device,
         res_path=output_path,
         logger=logger,
+        use_windpark_mask=False,
     )
 
 

@@ -150,6 +150,7 @@ def calculate_loss(
     target: torch.Tensor,
     criterion: nn.Module,
     lsm_expanded: torch.Tensor,
+    windpark_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """
     Calculate the loss for the model output. Applies the land-sea mask to the output and target before calculating the loss.
@@ -164,6 +165,8 @@ def calculate_loss(
         The loss criterion.
     lsm_expanded : torch.Tensor
         The land-sea mask.
+    windpark_mask : Optional[torch.Tensor]
+        Optional mask for wind park availability (1=available, 0=missing).
 
     Returns
     -------
@@ -172,9 +175,22 @@ def calculate_loss(
     """
     mask_not_zero = ~(lsm_expanded == 0)
     mask_not_zero = mask_not_zero.unsqueeze(1)
-    output = output * lsm_expanded
-    loss = criterion(output[mask_not_zero], target[mask_not_zero])
-    return torch.mean(loss)
+    
+    # Apply wind park mask if provided
+    if windpark_mask is not None:
+        # Combine with wind park availability mask
+        mask_not_zero = mask_not_zero & (windpark_mask > 0)
+    
+    # Only calculate loss where we have valid data
+    if mask_not_zero.any():
+        loss = criterion(output[mask_not_zero], target[mask_not_zero])
+        return torch.mean(loss)
+    else:
+        print("#"*40)
+        print("This should not happen! No valid points")
+        print("#"*40)
+        # Return zero loss if no valid points (shouldn't happen but safety check)
+        return output.sum() * 0.0
 
 
 def visualize(
@@ -188,13 +204,14 @@ def visualize(
     path: str,
     input_power: Optional[torch.Tensor] = None,
     epoch: Optional[int] = None,
+    use_windpark_mask: bool = False, 
 ) -> None:
     """For documentation, see utils.visuailze_all function"""
     if input_power is not None:
         input_power = input_power.detach().cpu().squeeze()
 
     # Load pre-generated pangu outputs for visualization
-    output_upper, output_surface = utils.load_pangu_output(step)
+    output_upper, output_surface = utils.load_pangu_output(step, use_windpark_mask)
 
     utils.visualize_all(
         output_power.detach().cpu().squeeze(),
@@ -258,6 +275,7 @@ def train(
     start_epoch: int,
     rank: int = 0,
     device: Union[torch.device, None] = None,
+    use_windpark_mask: bool = False,
 ) -> nn.Module:
     """
     Train the model using the provided training and validation data loaders, optimizer, and learning rate scheduler.
@@ -296,9 +314,11 @@ def train(
     nn.Module
         The best model based on validation loss.
     """
-    criterion = nn.L1Loss(reduction="none")
+    # Elias Setup
+    # criterion = nn.L1Loss(reduction="none")
+    criterion = torch.nn.SmoothL1Loss(beta=0.02)
+
     epochs = cfg.PG.TRAIN.EPOCHS
-    loss_list: List[float] = []
     best_loss = float("inf")
     epochs_since_last_improvement = 0
     best_model = model
@@ -312,7 +332,6 @@ def train(
     for i in range(start_epoch, epochs + 1):
         if early_stop_flag.item() == 1:
             break  # If early stop flag is set, break out of the loop
-
         epoch_loss = train_one_epoch(
             model,
             train_loader,
@@ -323,9 +342,10 @@ def train(
             rank,
             device,
             i,
+            use_windpark_mask,
         )
-        loss_list.append(epoch_loss)
-        lr_scheduler.step()
+        # Elias Setup
+        # lr_scheduler.step()
 
         if rank == 0 and i % cfg.PG.TRAIN.SAVE_INTERVAL == 0:
             save_model_checkpoint(model, optimizer, lr_scheduler, res_path, i)
@@ -336,8 +356,6 @@ def train(
                 model, optimizer, lr_scheduler, res_path, i, type="last"
             )
 
-        # Validate on all ranks (on purpose, since barrier times out if only rank 0 validates)
-        # TODO(EliasKng): Use DistributedSampler to spread validation across all ranks, then calculate mean loss
         if i % cfg.PG.VAL.INTERVAL == 0:
             val_loss, best_model, epochs_since_last_improvement = validate(
                 model,
@@ -356,7 +374,11 @@ def train(
                 rank,
                 device,
                 i,
+                use_windpark_mask,
             )
+
+            lr_scheduler.step(val_loss)
+            print(f"Learning rate: {lr_scheduler.get_last_lr()}")
 
             # Set best loss
             if val_loss < best_loss:
@@ -388,6 +410,7 @@ def train_one_epoch(
     rank: int,
     device: Union[torch.device, None],
     epoch: int,
+    use_windpark_mask: bool = False,
 ) -> float:
     """
     Trains the model for one epoch.
@@ -412,59 +435,102 @@ def train_one_epoch(
         The device to train on.
     epoch : int
         The current epoch number.
+    use_windpark_mask : bool
+        Whether to use wind park mask from dataset.
 
     Returns
     -------
     float
         The average loss for the epoch.
     """
-    epoch_loss = 0.0
+    world_size = dist.get_world_size()
+    # Load lsm and calculate loss
+    lsm_expanded = load_land_sea_mask(device)
     print(f"Starting epoch {epoch}/{cfg.PG.TRAIN.EPOCHS}")
 
-    for id, train_data in enumerate(train_loader):
-        (
-            input,
-            input_surface,
-            input_power,
-            target_power,
-            target_upper,
-            target_surface,
-            periods,
-        ) = train_data
+    epoch_numerator = torch.tensor(0.0, device=device)           # sum of masked losses
+    epoch_denominator = torch.tensor(0, device=device, dtype=torch.long) 
+    for batch_idx, train_data in enumerate(train_loader):
+        # Handle both regular and windpark dataset formats
+        if use_windpark_mask and len(train_data) == 9:
+            (
+                input,
+                input_surface,
+                input_power,
+                target_power,
+                target_upper,
+                target_surface,
+                periods,
+                input_mask,
+                target_mask,
+            ) = train_data
+            target_mask = target_mask.to(device)
+        else:
+            (
+                input,
+                input_surface,
+                input_power,
+                target_power,
+                target_upper,
+                target_surface,
+                periods,
+            ) = train_data
+            target_mask = None
+            
         input, input_surface, target_power = (
             input.to(device),
             input_surface.to(device),
             target_power.to(device),
         )
-        print(f"(T) Processing batch {id + 1}/{len(train_loader)}")
-
-        optimizer.zero_grad()
-        model.train()
+        print(f"(T) rank {rank} Processing batch {batch_idx + 1}/{len(train_loader)}")
 
         # Model inference
         output_power = model_inference_power(model, input, input_surface, aux_constants)
-
-        # Load lsm and calculate loss
-        lsm_expanded = load_land_sea_mask(output_power.device)
-        loss = calculate_loss(output_power, target_power, criterion, lsm_expanded)
-
+        loss = calculate_loss(output_power, target_power, criterion, lsm_expanded, target_mask)
+        amount_of_datapoints_per_rank = torch.tensor(target_mask.sum().item() if target_mask is not None else lsm_expanded.sum().item(), device=device, dtype=torch.long)
+        if world_size > 1:
+            n_local = torch.as_tensor(amount_of_datapoints_per_rank, device=loss.device, dtype=torch.long)
+            n_total = n_local.clone()
+            dist.all_reduce(n_total, op=dist.ReduceOp.SUM)        # N = sum_i n_i
+            n_avg = (n_total.float() / world_size).clamp(min=1)   # average count per rank
+            # Scale so DDP's avg of per-rank grads equals grad of global masked mean
+            scaled_loss = loss * (n_local.float() / n_avg)
+        else:
+            scaled_loss = loss
         # Backpropagation
-        loss.backward()
+        # new line after print so ranks don't print in the same line 
+        print(f"Rank {rank} Loss: {loss.item()}, scaled loss: {scaled_loss.item()}")
+        epoch_numerator += (loss.detach() * n_local.to(torch.float32)) # summes up the loss for each rank
+        epoch_denominator += n_local # summes up the number of datapoints for each rank
+
+
+        optimizer.zero_grad()
+        model.train()
+        scaled_loss.backward()
+        torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
+
         optimizer.step()
-        epoch_loss += loss.item()
 
-    epoch_loss /= len(train_loader)
-    print(f"Epoch {epoch} finished with training loss: {epoch_loss:.4f}")
+    if world_size > 1:
+        dist.all_reduce(epoch_numerator, op=dist.ReduceOp.SUM)
+        dist.all_reduce(epoch_denominator, op=dist.ReduceOp.SUM)
+
+    global_epoch_mean = (epoch_numerator / epoch_denominator.clamp(min=1)).item()
+        
     if rank == 0:
-        logger.info("Epoch {} : {:.3f}".format(epoch, epoch_loss))
-
-    return epoch_loss
+        print(f"Rank {rank} Epoch {epoch} finished with global epoch mean: {global_epoch_mean:.4f} \n")
+        logger.info("Epoch {} : {:.3f}".format(epoch, global_epoch_mean))
+    if target_mask is not None:
+        if rank == 0:
+            print(f"Amount of datapoints used for loss calculation:")
+        print(f"Rank {rank}: {amount_of_datapoints_per_rank.item()}") # print this on each rank
+    return global_epoch_mean
 
 
 def save_model_checkpoint(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    lr_scheduler: torch.optim.lr_scheduler.MultiStepLR,
+    lr_scheduler: torch.optim.lr_scheduler.ReduceLROnPlateau, # torch.optim.lr_scheduler.MultiStepLR, # Elias Setup
     res_path: str,
     epoch: int,
     type: str = "train",
@@ -514,7 +580,7 @@ def save_model_checkpoint(
 def validate(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    lr_scheduler: torch.optim.lr_scheduler.MultiStepLR,
+    lr_scheduler: torch.optim.lr_scheduler.ReduceLROnPlateau, # torch.optim.lr_scheduler.MultiStepLR, # Elias Setup
     val_loader: torch.utils.data.DataLoader,
     criterion: nn.Module,
     aux_constants: Dict[str, torch.Tensor],
@@ -528,6 +594,7 @@ def validate(
     rank: int,
     device: Union[torch.device, None],
     epoch: int,
+    use_windpark_mask: bool = False,
 ) -> Tuple[float, nn.Module, int]:
     """
     Validate the model on the validation dataset and update the best model if the validation loss improves.
@@ -566,7 +633,8 @@ def validate(
         Device to run the validation on.
     epoch : int
         The current epoch number.
-
+    use_windpark_mask : bool
+        Whether to use wind park mask from the real dataset.
     Returns
     -------
     Tuple[float, nn.Module, int]
@@ -574,35 +642,65 @@ def validate(
     """
 
     print(f"Starting validation at epoch {epoch}")
+    lsm_expanded = load_land_sea_mask(device)
+
     with torch.no_grad():
         model.eval()
-        val_loss = 0.0
-        for id, val_data in enumerate(val_loader, 0):
-            (
-                input_upper_val,
-                input_surface_val,
-                input_power_val,
-                target_power_val,
-                target_upper_val,
-                target_surface_val,
-                periods_val,
-            ) = val_data
+        world_size = dist.get_world_size()
+        val_numerator = torch.tensor(0.0, device=device)
+        val_denominator = torch.tensor(0, device=device, dtype=torch.long)
+        for batch_idx, val_data in enumerate(val_loader, 0):
+            # Handle both regular and windpark dataset formats
+            if use_windpark_mask and len(val_data) == 9:
+                (
+                    input_upper_val,
+                    input_surface_val,
+                    input_power_val,
+                    target_power_val,
+                    target_upper_val,
+                    target_surface_val,
+                    periods_val,
+                    input_mask_val,
+                    target_mask_val,
+                ) = val_data
+                target_mask_val = target_mask_val.to(device)
+            else:
+                (
+                    input_upper_val,
+                    input_surface_val,
+                    input_power_val,
+                    target_power_val,
+                    target_upper_val,
+                    target_surface_val,
+                    periods_val,
+                ) = val_data
+                target_mask_val = None
+                
             input_upper_val, input_surface_val, target_power_val = (
                 input_upper_val.to(device),
                 input_surface_val.to(device),
                 target_power_val.to(device),
             )
-            print(f"(V) Processing batch {id + 1}/{len(val_loader)}")
             output_power_val = model_inference_power(
                 model, input_upper_val, input_surface_val, aux_constants
             )
-            lsm_expanded = load_land_sea_mask(output_power_val.device)
             loss = calculate_loss(
-                output_power_val, target_power_val, criterion, lsm_expanded
+                output_power_val, target_power_val, criterion, lsm_expanded, target_mask_val
             )
-            val_loss += loss.item()
+            print(f"Rank {rank} Loss: {loss.item()}")
+            n_local = torch.tensor(
+                target_mask_val.sum().item() if target_mask_val is not None else lsm_expanded.sum().item(),
+                device=device,
+                dtype=torch.long,
+            )
+            val_numerator += (loss.detach() * n_local.to(torch.float32))
+            val_denominator += n_local
 
-        val_loss /= len(val_loader)
+        if world_size > 1:
+            dist.all_reduce(val_numerator, op=dist.ReduceOp.SUM)
+            dist.all_reduce(val_denominator, op=dist.ReduceOp.SUM)
+
+        val_loss = (val_numerator / val_denominator.clamp(min=1)).item()
         if rank == 0:
             writer.add_scalars("Loss", {"train": epoch_loss, "val": val_loss}, epoch)
             logger.info("Validate at Epoch {} : {:.3f}".format(epoch, val_loss))
@@ -618,6 +716,7 @@ def validate(
                 periods_val[1][0],
                 png_path,
                 epoch=epoch,
+                use_windpark_mask=use_windpark_mask,
             )
 
         if val_loss < best_loss:
