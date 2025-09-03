@@ -1,6 +1,8 @@
 import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd
+from uncertainty_approaches.easyuq.run_euq import get_valid_lsm_indices, load_lsm_for_easyuq
+from matplotlib.colors import ListedColormap
 
 def prepare_europe_with_landmask(data, valid_lsm_indices):
     """
@@ -44,11 +46,68 @@ def prepare_europe_with_landmask(data, valid_lsm_indices):
     return europe_data
 
 
+def _roll_and_crop_to_europe(array_like, use_windpark_mask=False):
+    """
+    Roll global grid to Europe view and crop to Europe extent.
+    Works for 2D (lat, lon) and 3D (time, lat, lon) arrays.
+    """
+    if not use_windpark_mask:
+        rolled = np.roll(array_like, shift=88, axis=-1)  # longitude
+        rolled = np.roll(rolled, shift=-70, axis=-2)  # latitude
+        rolled = rolled[..., 0:185, 0:271]
+    else:
+        rolled = np.roll(array_like, shift=88, axis=-1)  # longitude
+        rolled = np.roll(rolled, shift=-70, axis=-2)  # latitude
+        rolled = rolled[..., 50:150, 40:150]
+    return rolled
+
+
+def _build_global_masks(valid_lsm_indices, windpark_indices=None):
+    """
+    Build global masks (721 x 1440) for water/land and optional windparks.
+    Returns (land_mask_global, water_mask_global, windpark_mask_global)
+    """
+    water_mask_global = np.zeros((721, 1440), dtype=bool)
+    for lat, lon in valid_lsm_indices:
+        water_mask_global[lat, lon] = True
+    land_mask_global = ~water_mask_global
+
+    windpark_mask_global = np.zeros((721, 1440), dtype=bool)
+    if windpark_indices is not None:
+        for lat, lon in windpark_indices:
+            windpark_mask_global[lat, lon] = True
+
+    return land_mask_global, water_mask_global, windpark_mask_global
+
+
+def _prepare_europe_masks(valid_lsm_indices, windpark_indices=None):
+    """
+    Create cropped Europe masks for water and (optional) windparks.
+    Returns (water_mask_europe, windpark_mask_europe_or_None)
+    """
+    _, water_mask_global, windpark_mask_global = _build_global_masks(valid_lsm_indices, windpark_indices)
+    water_mask_europe = _roll_and_crop_to_europe(water_mask_global, use_windpark_mask=True)
+    windpark_mask_europe = _roll_and_crop_to_europe(windpark_mask_global, use_windpark_mask=True) if windpark_indices is not None else None
+    return water_mask_europe, windpark_mask_europe
+
+
+def _prepare_europe_data_no_mask(data):
+    """
+    Prepare Europe data without applying land masking (keeps all values).
+    Accepts xarray.DataArray or numpy.ndarray with dims (time, lat, lon).
+    """
+    data_np = data.values if hasattr(data, 'values') else data
+    return _roll_and_crop_to_europe(data_np, use_windpark_mask=True)
+
+
 def visualize_crps_europe(crps_data, valid_lsm_indices, time_idx=None, save_path=None, 
-                          vmin=None, vmax=None, dataset=None):
+                          vmin=None, vmax=None, dataset=None, windpark_indices=None, 
+                          water_color='#08306b', windpark_cmap='viridis'):
     """
     Visualize CRPS data over Europe with land in white.
-    Similar to the style of the visualize_all() function in utils.py.
+    Default: color CRPS at sea (land white), just like before.
+    If windpark_indices are provided: water is a fixed color; windparks get their
+    own color scale and colorbar that does not interfere with land/water colors.
     
     Parameters:
     -----------
@@ -61,19 +120,99 @@ def visualize_crps_europe(crps_data, valid_lsm_indices, time_idx=None, save_path
     save_path : str, optional
         Path to save the plot. If None, the plot is only displayed
     vmin, vmax : float, optional
-        Manual colorbar limits. If None, uses data min/max
+        Manual colorbar limits for windparks (if used) or CRPS map (default mode)
     dataset : xarray.Dataset, optional
         Original dataset to extract actual date from time coordinate
+    windpark_indices : list[(lat, lon)], optional
+        Indices of real windpark grid cells (global 721x1440 grid)
+    water_color : str, optional
+        Fixed color for water background when windpark overlay is used
+    windpark_cmap : str, optional
+        Matplotlib colormap name for windpark overlay
     """
     
-    # prepare Europe data with land mask
-    crps_europe = prepare_europe_with_landmask(crps_data, valid_lsm_indices)
+    # Overlay mode when windpark indices provided
+    if windpark_indices is not None:
+        europe_full = _prepare_europe_data_no_mask(crps_data)
+        water_mask_europe, windpark_mask_europe = _prepare_europe_masks(valid_lsm_indices, windpark_indices)
+        
+        if time_idx is not None:
+            plot_data_full = europe_full[time_idx]
+            if dataset is not None and hasattr(dataset, 'time'):
+                try:
+                    actual_date = pd.to_datetime(dataset.time.values[time_idx]).strftime('%Y-%m-%d')
+                    title = f'CRPS über Europa (Windparks) ({actual_date})'
+                    filename_suffix = f'_{actual_date}_windparks'
+                except:
+                    title = f'CRPS über Europa (Windparks) (Zeit-Index: {time_idx})'
+                    filename_suffix = f'_time{time_idx}_windparks'
+            else:
+                title = f'CRPS über Europa (Windparks) (Zeit-Index: {time_idx})'
+                filename_suffix = f'_time{time_idx}_windparks'
+        else:
+            plot_data_full = np.mean(europe_full, axis=0)
+            title = 'Mean CRPS über Europa (Windparks; Land in Weiß, Wasser fix)'
+            filename_suffix = '_mean_windparks'
+        
+        water_base = np.full_like(plot_data_full, np.nan)
+        water_base[water_mask_europe] = 0.0
+        cmap_water = ListedColormap([water_color])
+        cmap_water.set_bad('white')
+        
+        windpark_overlay = np.full_like(plot_data_full, np.nan)
+        if windpark_mask_europe is not None:
+            windpark_overlay[windpark_mask_europe] = plot_data_full[windpark_mask_europe]
+        
+        windpark_values = windpark_overlay[~np.isnan(windpark_overlay)]
+        if windpark_values.size > 0:
+            if vmin is None:
+                vmin = np.nanmin(windpark_values)
+            if vmax is None:
+                vmax = np.nanmax(windpark_values)
+        else:
+            if vmin is None:
+                vmin = np.nanmin(plot_data_full)
+            if vmax is None:
+                vmax = np.nanmax(plot_data_full)
+        
+        fig, ax = plt.subplots(1, 1, figsize=(5, 3), dpi=300)
+        ax.imshow(water_base, cmap=cmap_water, origin='upper', interpolation='none', zorder=0)
+        cmap_wind = plt.colormaps[windpark_cmap].copy()
+        try:
+            cmap_wind.set_bad((1.0, 1.0, 1.0, 0.0))
+        except Exception:
+            cmap_wind.set_bad('white')
+        plot = ax.imshow(windpark_overlay, cmap=cmap_wind, origin='upper', vmin=vmin, vmax=vmax, interpolation='none', zorder=1)
+        ax.set_title(title, fontsize=14)
+        plt.colorbar(plot, ax=ax, fraction=0.0325, pad=0.03, label='CRPS (Windparks)')
+        ax.set_xticks([])
+        ax.set_yticks([])
+        plt.tight_layout()
+        if save_path:
+            plt.savefig(f"{save_path}/crps_europe{filename_suffix}.pdf", dpi=300, bbox_inches='tight')
+            print(f"Plot gespeichert: {save_path}/crps_europe{filename_suffix}.pdf")
+        plt.show()
+        
+        n_land = np.sum(~water_mask_europe)
+        n_water = np.sum(water_mask_europe)
+        n_windparks = np.sum(windpark_mask_europe) if windpark_mask_europe is not None else 0
+        mean_wind = np.nanmean(windpark_overlay)
+        min_wind = np.nanmin(windpark_overlay) if np.any(~np.isnan(windpark_overlay)) else np.nan
+        max_wind = np.nanmax(windpark_overlay) if np.any(~np.isnan(windpark_overlay)) else np.nan
+        print(f"Statistiken für Europa-Plot (Windparks):")
+        print(f"  Land-Pixel (white): {n_land}")
+        print(f"  Water-Pixel (fixed color): {n_water}")
+        print(f"  Windpark-Pixel (farbskaliert): {n_windparks}")
+        print(f"  Mean CRPS (Windparks): {mean_wind:.6f}")
+        print(f"  Min CRPS (Windparks): {min_wind:.6f}")
+        print(f"  Max CRPS (Windparks): {max_wind:.6f}")
+        print(f"  Used windpark colorbar range: {vmin:.6f} to {vmax:.6f}")
+        return windpark_overlay
     
-    # prepare data for plot
+    # Default mode (original behavior)
+    crps_europe = prepare_europe_with_landmask(crps_data, valid_lsm_indices)
     if time_idx is not None:
         plot_data = crps_europe[time_idx]
-        
-        # Get actual date if dataset is provided
         if dataset is not None and hasattr(dataset, 'time'):
             try:
                 actual_date = pd.to_datetime(dataset.time.values[time_idx]).strftime('%Y-%m-%d')
@@ -89,45 +228,28 @@ def visualize_crps_europe(crps_data, valid_lsm_indices, time_idx=None, save_path
         plot_data = np.mean(crps_europe, axis=0)
         title = 'Mean CRPS über Europa (Land in Weiß)'
         filename_suffix = '_mean'
-    
-    # create plot with improved styling
     fig, ax = plt.subplots(1, 1, figsize=(5, 3), dpi=300)
-    
-    # colormap with NaN handling (land in white)
     cmap = plt.colormaps['coolwarm'].copy()
     cmap.set_bad('white')
-    
-    # Set colorbar limits
     if vmin is None:
         vmin = np.nanmin(plot_data)
     if vmax is None:
         vmax = np.nanmax(plot_data)
-    
-    # create plot with manual colorbar limits
     plot = ax.imshow(plot_data, cmap=cmap, origin='upper', vmin=vmin, vmax=vmax)
     ax.set_title(title, fontsize=14)
     plt.colorbar(plot, ax=ax, fraction=0.0325, pad=0.03, label='CRPS')
-    
-    # remove axis ticks for clean appearance
     ax.set_xticks([])
     ax.set_yticks([])
-    
     plt.tight_layout()
-    
-    # save if path is given
     if save_path:
         plt.savefig(f"{save_path}/crps_europe{filename_suffix}.pdf", dpi=300, bbox_inches='tight')
         print(f"Plot gespeichert: {save_path}/crps_europe{filename_suffix}.pdf")
-    
     plt.show()
-    
-    # print statistics
     n_nan = np.sum(np.isnan(plot_data))
     n_valid = np.sum(~np.isnan(plot_data))
     mean_crps = np.nanmean(plot_data)
     min_crps = np.nanmin(plot_data)
     max_crps = np.nanmax(plot_data)
-    
     print(f"Statistiken für Europa-Plot:")
     print(f"  Anzahl NaN-Werte (Land): {n_nan}")
     print(f"  Anzahl gültige Werte (Meer): {n_valid}")
@@ -135,7 +257,6 @@ def visualize_crps_europe(crps_data, valid_lsm_indices, time_idx=None, save_path
     print(f"  Min CRPS (nur Meer): {min_crps:.6f}")
     print(f"  Max CRPS (nur Meer): {max_crps:.6f}")
     print(f"  Used colorbar range: {vmin:.6f} to {vmax:.6f}")
-    
     return plot_data
 
 
