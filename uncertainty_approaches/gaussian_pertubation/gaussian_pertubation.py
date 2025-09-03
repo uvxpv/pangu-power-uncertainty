@@ -12,6 +12,7 @@ import torch.nn as nn
 from torch.distributed import destroy_process_group
 from torch.nn.parallel import DistributedDataParallel as DDP
 import time
+from pangu_power.finetune.finetune_windparks import create_windpark_dataloaders
 
 def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Tensor, noise_scale: float = 0.01) -> tuple:
     """
@@ -47,9 +48,9 @@ def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Te
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/fformula2-lora/24/models/best_model.pth", help="Path to saved model checkpoint")
-    parser.add_argument("--output_dir", type=str, default="./ensemble_forecast_output", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=91, help="Number of batches to process")
+    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/use_upsample_pretrain2/models/best_model.pth", help="Path to saved model checkpoint")
+    parser.add_argument("--output_dir", type=str, default="./ensemble_forecast_output/real_data", help="Directory to save outputs")
+    parser.add_argument("--num_batches", type=int, default=100, help="Number of batches to process")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     parser.add_argument("--ensemble_size", type=int, default=50, help="Number of ensemble members")
     parser.add_argument("--noise_scale", type=float, default=0.2, help="Scale of the noise (multiplied with per-variable std)")
@@ -86,16 +87,19 @@ if __name__ == "__main__":
         torch.distributed.barrier()
     # Load data + constants
     # 2021-12-21 2021-12-22 ... 2022-12-18 -> currently the testset for the easyuq method
-    test_loader = create_dataloader(
-        '20211220',
-        # cfg.PG.TEST.START_TIME,
-        '20221218',
-        #cfg.PG.TEST.END_TIME,
-        cfg.PG.TEST.FREQUENCY,
-        cfg.PG.HORIZON,
-        1, #cfg.PG.TEST.BATCH_SIZE,
-        shuffle=False,
-        distributed=args.dist,
+    # test_loader = create_dataloader(
+    #     '20211220',
+    #     # cfg.PG.TEST.START_TIME,
+    #     '20221218',
+    #     #cfg.PG.TEST.END_TIME,
+    #     cfg.PG.TEST.FREQUENCY,
+    #     cfg.PG.HORIZON,
+    #     1, #cfg.PG.TEST.BATCH_SIZE,
+    #     shuffle=False,
+    #     distributed=args.dist,
+    # )
+    _, test_loader, _= create_windpark_dataloaders( # TODO: set the validation load to 2023. !We can't use the test loader because its not distributed
+        rank, world_size, args.dist
     )
     lat = test_loader.dataset.era5_surface["latitude"].values
     lon = test_loader.dataset.era5_surface["longitude"].values
@@ -111,18 +115,45 @@ if __name__ == "__main__":
             shutil.rmtree(out_path)
 
     aux_constants = utils_data.loadAllConstants(device=device)
+    # Load land-sea mask once on the correct device
+    lsm_expanded = load_land_sea_mask(device)
     for batch_id, batch in enumerate(test_loader):
         if batch_id >= args.num_batches:
             break
 
-        input_upper, input_surface, _, target_power, _, _, periods = batch
+        # Windpark dataset returns masks as last two elements
+        # (input_upper, input_surface, input_power, target_power, target_upper, target_surface, periods, input_mask, target_mask)
+        if len(batch) == 9:
+            (
+                input_upper,
+                input_surface,
+                _input_power,
+                target_power,
+                _target_upper,
+                _target_surface,
+                periods,
+                _input_mask,
+                target_mask,
+            ) = batch
+        else:
+            (
+                input_upper,
+                input_surface,
+                _input_power,
+                target_power,
+                _target_upper,
+                _target_surface,
+                periods,
+            ) = batch
+            target_mask = None
 
         input_upper = input_upper.to(device)
         input_surface = input_surface.to(device)
         target_power = target_power.to(device)
+        if target_mask is not None:
+            target_mask = target_mask.to(device)
 
         forecast_batch = []
-        loss_batch = []
 
         for m in range(args.ensemble_size):
             perturbed_upper, perturbed_surface = random_noise_perturbation(
@@ -130,16 +161,13 @@ if __name__ == "__main__":
             )
 
             forecast = model_inference_power(model, perturbed_upper, perturbed_surface, aux_constants)
-            lsm_expanded = load_land_sea_mask(forecast.device)
-            forecast = forecast * lsm_expanded
 
             forecast_np = forecast.squeeze().detach().cpu().numpy()
             forecast_batch.append(forecast_np)
 
-            loss_val = calculate_loss(forecast, target_power, nn.L1Loss(), lsm_expanded).item()
-            loss_batch.append(loss_val)
 
-            print(f"[RANK {rank}] Batch {batch_id} ensemble {m} done. Loss: {loss_val}")
+
+            print(f"[RANK {rank}] Batch {batch_id} ensemble {m} done")
 
         target_np = target_power.squeeze().detach().cpu().numpy()
         timestamp = periods[1][0]
@@ -152,17 +180,21 @@ if __name__ == "__main__":
         )    
         target_tensor = torch.from_numpy(target_np).to(device)
 
-        gathered_forecasts = [torch.zeros_like(forecast_tensor) for _ in range(world_size)]
-        gathered_targets = [torch.zeros_like(target_tensor) for _ in range(world_size)]
-        gathered_timestamps = [torch.zeros_like(timestamp_tensor) for _ in range(world_size)]
-
-        # Sync
         if args.dist:
+            gathered_forecasts = [torch.zeros_like(forecast_tensor) for _ in range(world_size)]
+            gathered_targets = [torch.zeros_like(target_tensor) for _ in range(world_size)]
+            gathered_timestamps = [torch.zeros_like(timestamp_tensor) for _ in range(world_size)]
+
+            # Sync
             torch.distributed.barrier()
 
-        torch.distributed.all_gather(gathered_forecasts, forecast_tensor)
-        torch.distributed.all_gather(gathered_targets, target_tensor)
-        torch.distributed.all_gather(gathered_timestamps, timestamp_tensor)
+            torch.distributed.all_gather(gathered_forecasts, forecast_tensor)
+            torch.distributed.all_gather(gathered_targets, target_tensor)
+            torch.distributed.all_gather(gathered_timestamps, timestamp_tensor)
+        else:
+            gathered_forecasts = [forecast_tensor]
+            gathered_targets = [target_tensor]
+            gathered_timestamps = [timestamp_tensor]
 
         # ToDo: only saves on rank 0 currently without merging results
         # Only rank 0 writes

@@ -188,7 +188,9 @@ def get_valid_windpark_indices(windpark_data: xr.Dataset) -> list[tuple[int, int
     """
     era5_data = xr.open_zarr(cfg.ERA5_PATH)
     # exclude messy/ noisy windparks from dataset
-    windpark_data = windpark_data.sel(resource_mRID=cfg.REAL_WINDPARKS.VALID_WINDPARKS)
+    excluded_windparks = cfg.REAL_WINDPARKS.EXCLUDE_WINDPARKS
+    valid_windparks = [wp for wp in windpark_data.resource_mRID.values if wp not in excluded_windparks]
+    windpark_data = windpark_data.sel(resource_mRID=valid_windparks)
     lat = windpark_data.latitude.values
     lon = windpark_data.longitude.values
     lon = xr.where(lon < 0, lon + 360, lon)
@@ -246,7 +248,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--zarr_dir",
         type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/inference_patch_lora_6h.zarr",
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/upsample_22_23.zarr",
         help="Directory containing forecast zarr files",
     )
     parser.add_argument("--split_ratio", type=float, default=0.5)
