@@ -47,10 +47,11 @@ def create_windpark_dataloaders(
     # Wind park data paths
     windpark_data_path = cfg.REAL_WINDPARKS.DATA_PATH
     era5_path = cfg.ERA5_PATH_21_22_23
+    old_era5_path = cfg.ERA5_PATH
     
     # Create datasets with proper date splits
     train_dataset = WindParkDataset(
-        filepath_era5=era5_path,
+        filepath_era5=old_era5_path,
         filepath_windpark=windpark_data_path,
         startDate=cfg.REAL_WINDPARKS.TRAIN.START_TIME,
         endDate=cfg.REAL_WINDPARKS.TRAIN.END_TIME,
@@ -190,8 +191,8 @@ def main_windpark(
     # Setup optimizer and scheduler
     optimizer = AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
-        weight_decay=2e-4,
-        lr=3e-5, # 1e-5 to5e-5
+        weight_decay=1e-4,
+        lr=1e-4, # 1e-5 to5e-5
         betas=(0.9, 0.999),
     )
     # Elias Setup

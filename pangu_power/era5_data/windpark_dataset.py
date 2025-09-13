@@ -93,27 +93,27 @@ class WindParkDataset(Dataset):
         """Load ERA5 upper and surface data."""
         era5_data = xr.open_zarr(filepath)
 
-        # the mapping/renaming is only needed when loading from intial era5 path in the config file
-        # in the new one the names are already inplace 
-        # variable_mapping = {
-        #     "geopotential": "z",
-        #     "specific_humidity": "q",
-        #     "temperature": "t",
-        #     "u_component_of_wind": "u",
-        #     "v_component_of_wind": "v",
-        #     "mean_sea_level_pressure": "msl",
-        #     "10m_u_component_of_wind": "u10",
-        #     "10m_v_component_of_wind": "v10",
-        #     "2m_temperature": "t2m",
-        # }
+        if filepath == cfg.ERA5_PATH:
+            # the mapping/renaming is only needed when loading from intial era5 path in the config file
+            # in the new one the names are already inplace 
+            # ERA5_PATH was from Elias and just ranges to 2023-01-09, the new path ranges from 2021-01-01 to 2023-12-31 but only has 24 hours resolution
+            variable_mapping = {
+                "geopotential": "z",
+                "specific_humidity": "q",
+                "temperature": "t",
+                "u_component_of_wind": "u",
+                "v_component_of_wind": "v",
+                "mean_sea_level_pressure": "msl",
+                "10m_u_component_of_wind": "u10",
+                "10m_v_component_of_wind": "v10",
+                "2m_temperature": "t2m",
+            }
+            # Select and rename variables according to the mapping
+            era5_data = era5_data[list(variable_mapping.keys())].rename(variable_mapping)
         
         # Split into upper and surface variables
         upper_vars = ["z", "q", "t", "u", "v"]
         surface_vars = ["msl", "u10", "v10", "t2m"]
-
-        # Select and rename variables according to the mapping
-        # era5_data = era5_data[list(variable_mapping.keys())].rename(variable_mapping)
-        
         era5_upper = era5_data[upper_vars]
         era5_surface = era5_data[surface_vars]
         
