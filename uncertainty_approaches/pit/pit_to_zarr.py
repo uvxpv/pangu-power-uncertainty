@@ -50,13 +50,13 @@ def _pit_midrank_1d(forecast_members: np.ndarray, observation: float) -> float:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--use_windpark_indices', type=bool, default=False)
+    parser.add_argument('--use_windpark_indices', type=bool, default=True)
     args = parser.parse_args()
     use_windpark_indices = args.use_windpark_indices
 
     # Configuration
-    input_zarr = '/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/real_data/RFP_1756377229_5000000.zarr'
-    output_zarr = f'/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/real_data/rfp{int(time.time())}_pit.zarr'
+    input_zarr = '/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/real_data/Perlin_1757839353_1.zarr'
+    output_zarr = f'/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/real_data/Perlin_1757839353_1_pit.zarr'
 
     # Create output directory
     os.makedirs(os.path.dirname(output_zarr), exist_ok=True)
@@ -147,17 +147,8 @@ def main():
     print("Final PIT data ready!")
     pit_computed = pit_masked
 
-    # Create land-sea mask for output (True = sea, False = land)
-    n_lat, n_lon = lsm.shape
-    land_sea_mask = np.zeros((n_lat, n_lon), dtype=bool)  # False = land
-    for lat_idx, lon_idx in valid_lsm_indices:
-        land_sea_mask[lat_idx, lon_idx] = True  # True = sea
-
     # Create output dataset
-    output_ds = xr.Dataset({
-        'pit': pit_computed,
-        'land_sea_mask': (['lat', 'lon'], land_sea_mask),  # True = sea, False = land
-    })
+    output_ds = xr.Dataset({'pit': pit_computed})
 
     # Add global attributes
     output_ds.attrs = {
@@ -173,11 +164,7 @@ def main():
     encoding = {
         'pit': {
             'compressor': zarr.Blosc(cname='zstd', clevel=3),
-            'chunks': (1, 100, 100),
-        },
-        'land_sea_mask': {
-            'compressor': zarr.Blosc(cname='zstd', clevel=3),
-            'chunks': (100, 100),
+            'chunks': (46, 91, 180),
         },
     }
 
