@@ -175,8 +175,8 @@ def main_windpark(
     train_loader, val_loader, test_loader = create_windpark_dataloaders(
         rank, world_size, distributed
     )
-    print(f"Train loader: {len(train_loader)}")
-    print(f"Train loader / world size: {len(train_loader) / world_size}")
+    if rank == 0:
+        print(f"Train loader: {len(train_loader)}")
     
     # Load model
     model = load_model(device)
@@ -191,17 +191,10 @@ def main_windpark(
     # Setup optimizer and scheduler
     optimizer = AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
-        weight_decay=1e-4,
-        lr=1e-4, # 1e-5 to5e-5
+        weight_decay=1e-5,
+        lr=5e-4, # 1e-5 to5e-5
         betas=(0.9, 0.999),
     )
-    # Elias Setup
-    #     optimizer = Adam(
-    #     filter(lambda p: p.requires_grad, model.parameters()),
-    #     lr=cfg.PG.TRAIN.LR,
-    #     weight_decay=cfg.PG.TRAIN.WEIGHT_DECAY,
-    # )
-
 
     if rank == 0:
         msg = "\n"
@@ -214,22 +207,36 @@ def main_windpark(
 
     torch.set_num_threads(cfg.GLOBAL.NUM_THREADS)
 
-    # Elias Setup
-    # milestones = [25, 50]
-    # lr_scheduler = torch.optim.lr_scheduler.MultiStepLR(
-    #     optimizer, milestones=milestones, gamma=0.5
-    # )
-
     lr_scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5,
-                              patience=1, min_lr=1e-6, verbose=True)
+                              patience=3, min_lr=1e-6, verbose=True)
 
     start_epoch = args.start_epoch
-    # Elias Setup
-    # # # Manually step the scheduler to the correct epoch
-    # if start_epoch > 1:
-    #     for epoch in range(start_epoch - 1):
-    #         print(f"Step: {epoch}")
-    #         lr_scheduler.step(epoch)
+
+    resumed = False
+
+    if cfg.POWER.USE_CHECKPOINT:
+        # TODO: check this again as https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html 
+        # says one should load the scheduler first
+        checkpoint = torch.load(cfg.POWER.CHECKPOINT, map_location=device)
+        if isinstance(checkpoint, dict) and all(k in checkpoint for k in ("optimizer", "lr_scheduler")):
+            try:
+                optimizer.load_state_dict(checkpoint["optimizer"])
+                resumed = True
+            except Exception as e:
+                if rank == 0:
+                    logger.warning(f"Optimizer state not loaded ({e.__class__.__name__}); "
+                                "likely different trainable params. Using fresh optimizer.")
+            # only try scheduler if optimizer loaded (keeps them in sync)
+            if resumed:
+                try:
+                    lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
+                except Exception as e:
+                    resumed = False
+                    if rank == 0:
+                        logger.warning(f"LR scheduler state not loaded ({e.__class__.__name__}); "
+                                    "using fresh scheduler.")
+                if "epoch" in checkpoint:
+                    start_epoch = checkpoint["epoch"] + 1
     
     # Train the model
     model = train(

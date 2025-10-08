@@ -53,7 +53,11 @@ def _setup_lora(model: torch.nn.Module, modules_to_save: List[str], is_checkpoin
         # Exclude modules that are themselves or children of modules_to_save
         if not any(n == mod or n.startswith(mod + ".") for mod in modules_to_save):
             if isinstance(m, nn.Linear):
+                # # if its the upsample or downsample layer, use lora
+                # if "upsample" in n or "downsample" in n:
+                #     print(f"Adding {n} to target modules")
                 target_modules.append(n)
+
 
     if not is_checkpoint:
         config = LoraConfig(
@@ -65,11 +69,13 @@ def _setup_lora(model: torch.nn.Module, modules_to_save: List[str], is_checkpoin
         )
     else:
         # currently one has to hardcode this case. TODO: use the workflow from huggingface also for saving the adapter separately
-        # dimension currently can only be looked up in the checkpoint, because of the way the checkpoint is saved by Elias
+        # dimension currently can only be looked up in the checkpoint, because of the way the checkpoint is saved
         # alpha can't even be seen in the checkpoint, but is most of the time 2*r
+        # this loading will fail if you change r or alpha between loading the checkpoint and continuing
+        # in this case manually set r and alpha to what the checkpoint had
         config = LoraConfig(
-            r=1,
-            lora_alpha=2,
+            r=cfg.LORA.R,
+            lora_alpha=cfg.LORA.LORA_ALPHA,
             target_modules=target_modules,
             lora_dropout=cfg.LORA.LORA_DROPOUT,
             modules_to_save=modules_to_save,
@@ -150,7 +156,7 @@ def load_model(device: torch.device) -> torch.nn.Module:
         if cfg.POWER.LORA or ckpt_has_lora:
             # Ensure patch-recovery modules are wrapped as modules_to_save
             if ckpt_has_lora:
-                model = _setup_lora(model, req_grad_layers)
+                model = _setup_lora(model, req_grad_layers, is_checkpoint=True)
 
             incompatible = model.load_state_dict(state_dict, strict=False)
             if getattr(incompatible, "missing_keys", None) or getattr(incompatible, "unexpected_keys", None):
@@ -158,7 +164,7 @@ def load_model(device: torch.device) -> torch.nn.Module:
                 print("  missing:", getattr(incompatible, "missing_keys", []))
                 print("  unexpected:", getattr(incompatible, "unexpected_keys", []))
 
-            if not cfg.POWER.LORA:
+            if ckpt_has_lora:
                 # You want to train e.g. patch-recovery without LoRA effects, but after loading Lora Checkpoint:
                 # bake LoRA into the base weights and remove the adapters
                 try:
@@ -166,13 +172,16 @@ def load_model(device: torch.device) -> torch.nn.Module:
                 except AttributeError:
                     # Older peft versions – fallback: require peft>=0.6 for merge_and_unload
                     raise RuntimeError("PEFT merge_and_unload() not available; please upgrade PEFT.")
+
+            if not cfg.POWER.LORA:
+
                 # Now set grads only for your patch layer(s)
                 set_requires_grad(model, req_grad_layers)
                 # call after set_requires_grad(...)
                 _debug_print_trainables(model)
             else:
                 # You are training with LoRA this run: freeze everything except requested layers if you want
-                _setup_lora(model, req_grad_layers)
+                model = _setup_lora(model, req_grad_layers)
 
         else:
             # No LoRA in ckpt and none desired now – plain load
@@ -435,17 +444,37 @@ def main(
         optimizer, milestones=[25, 50], gamma=0.5
     )
     start_epoch = args.start_epoch
+    resumed = False
 
     if cfg.POWER.USE_CHECKPOINT:
+        # TODO: check this again as https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html 
+        # says one should load the scheduler first
         checkpoint = torch.load(cfg.POWER.CHECKPOINT, map_location=device)
-        print(f"Checkpoint: {cfg.POWER.CHECKPOINT}")
-        if isinstance(checkpoint, dict):
-            if "optimizer" in checkpoint:
+        if isinstance(checkpoint, dict) and all(k in checkpoint for k in ("optimizer", "lr_scheduler")):
+            try:
                 optimizer.load_state_dict(checkpoint["optimizer"])
-            if "lr_scheduler" in checkpoint:
-                lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
-            if "epoch" in checkpoint:
-                start_epoch = checkpoint["epoch"] + 1
+                resumed = True
+            except Exception as e:
+                if rank == 0:
+                    logger.warning(f"Optimizer state not loaded ({e.__class__.__name__}); "
+                                "likely different trainable params. Using fresh optimizer.")
+            # only try scheduler if optimizer loaded (keeps them in sync)
+            if resumed:
+                try:
+                    lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
+                except Exception as e:
+                    resumed = False
+                    if rank == 0:
+                        logger.warning(f"LR scheduler state not loaded ({e.__class__.__name__}); "
+                                    "using fresh scheduler.")
+                if "epoch" in checkpoint:
+                    start_epoch = checkpoint["epoch"] + 1
+
+    # Align LR schedule if we did NOT resume scheduler state.
+    # Keep user-provided start_epoch as-is 
+    if not resumed and start_epoch > 1:
+        for ep in range(start_epoch - 1):
+            lr_scheduler.step(ep)
 
     try:
         model = train(
