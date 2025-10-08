@@ -58,7 +58,7 @@ def _roll_and_crop_to_europe(array_like, use_windpark_mask=False):
     else:
         rolled = np.roll(array_like, shift=88, axis=-1)  # longitude
         rolled = np.roll(rolled, shift=-70, axis=-2)  # latitude
-        rolled = rolled[..., 50:150, 40:150]
+        rolled = rolled[..., 40:110, 40:150]
     return rolled
 
 
@@ -141,17 +141,17 @@ def visualize_crps_europe(crps_data, valid_lsm_indices, time_idx=None, save_path
             if dataset is not None and hasattr(dataset, 'time'):
                 try:
                     actual_date = pd.to_datetime(dataset.time.values[time_idx]).strftime('%Y-%m-%d')
-                    title = f'CRPS über Europa (Windparks) ({actual_date})'
+                    title = f'CRPS across Europe (Windparks) ({actual_date})'
                     filename_suffix = f'_{actual_date}_windparks'
                 except:
-                    title = f'CRPS über Europa (Windparks) (Zeit-Index: {time_idx})'
+                    title = f'CRPS across Europe (Windparks) (Time-Index: {time_idx})'
                     filename_suffix = f'_time{time_idx}_windparks'
             else:
-                title = f'CRPS über Europa (Windparks) (Zeit-Index: {time_idx})'
+                title = f'CRPS across Europe (Windparks) (Time-Index: {time_idx})'
                 filename_suffix = f'_time{time_idx}_windparks'
         else:
             plot_data_full = np.mean(europe_full, axis=0)
-            title = 'Mean CRPS über Europa (Windparks; Land in Weiß, Wasser fix)'
+            title = 'Mean CRPS across Europe (Windparks; Land in White, Water fixed)'
             filename_suffix = '_mean_windparks'
         
         water_base = np.full_like(plot_data_full, np.nan)
@@ -199,10 +199,10 @@ def visualize_crps_europe(crps_data, valid_lsm_indices, time_idx=None, save_path
         mean_wind = np.nanmean(windpark_overlay)
         min_wind = np.nanmin(windpark_overlay) if np.any(~np.isnan(windpark_overlay)) else np.nan
         max_wind = np.nanmax(windpark_overlay) if np.any(~np.isnan(windpark_overlay)) else np.nan
-        print(f"Statistiken für Europa-Plot (Windparks):")
+        print(f"Statistics for Europe Plot (Windparks):")
         print(f"  Land-Pixel (white): {n_land}")
         print(f"  Water-Pixel (fixed color): {n_water}")
-        print(f"  Windpark-Pixel (farbskaliert): {n_windparks}")
+        print(f"  Windpark-Pixel (color-scaled): {n_windparks}")
         print(f"  Mean CRPS (Windparks): {mean_wind:.6f}")
         print(f"  Min CRPS (Windparks): {min_wind:.6f}")
         print(f"  Max CRPS (Windparks): {max_wind:.6f}")
@@ -216,17 +216,17 @@ def visualize_crps_europe(crps_data, valid_lsm_indices, time_idx=None, save_path
         if dataset is not None and hasattr(dataset, 'time'):
             try:
                 actual_date = pd.to_datetime(dataset.time.values[time_idx]).strftime('%Y-%m-%d')
-                title = f'CRPS über Europa ({actual_date})'
+                title = f'CRPS across Europe ({actual_date})'
                 filename_suffix = f'_{actual_date}'
             except:
-                title = f'CRPS über Europa (Zeit-Index: {time_idx})'
+                title = f'CRPS across Europe (Time-Index: {time_idx})'
                 filename_suffix = f'_time{time_idx}'
         else:
-            title = f'CRPS über Europa (Zeit-Index: {time_idx})'
+            title = f'CRPS across Europe (Time-Index: {time_idx})'
             filename_suffix = f'_time{time_idx}'
     else:
         plot_data = np.mean(crps_europe, axis=0)
-        title = 'Mean CRPS über Europa (Land in Weiß)'
+        title = 'Mean CRPS across Europe (Land in White)'
         filename_suffix = '_mean'
     fig, ax = plt.subplots(1, 1, figsize=(5, 3), dpi=300)
     cmap = plt.colormaps['coolwarm'].copy()
@@ -250,12 +250,12 @@ def visualize_crps_europe(crps_data, valid_lsm_indices, time_idx=None, save_path
     mean_crps = np.nanmean(plot_data)
     min_crps = np.nanmin(plot_data)
     max_crps = np.nanmax(plot_data)
-    print(f"Statistiken für Europa-Plot:")
-    print(f"  Anzahl NaN-Werte (Land): {n_nan}")
-    print(f"  Anzahl gültige Werte (Meer): {n_valid}")
-    print(f"  Mean CRPS (nur Meer): {mean_crps:.6f}")
-    print(f"  Min CRPS (nur Meer): {min_crps:.6f}")
-    print(f"  Max CRPS (nur Meer): {max_crps:.6f}")
+    print(f"Statistics for Europe Plot:")
+    print(f"  Number of NaN values (Land): {n_nan}")
+    print(f"  Number of valid values (Sea): {n_valid}")
+    print(f"  Mean CRPS (Sea): {mean_crps:.6f}")
+    print(f"  Min CRPS (Sea): {min_crps:.6f}")
+    print(f"  Max CRPS (Sea): {max_crps:.6f}")
     print(f"  Used colorbar range: {vmin:.6f} to {vmax:.6f}")
     return plot_data
 
