@@ -122,6 +122,7 @@ def run_easyuq_gridwise(
     lon_idx: int,
     split_idx: int,
     q_steps: float = 0.001,
+    quantiles: list[float] = [0.01, 0.1, 0.25, 0.75, 0.9, 0.99],
 ) -> tuple:
     """
     Run EasyUQ on all grid points where the land-sea mask (LSM) is 1.
@@ -156,8 +157,9 @@ def run_easyuq_gridwise(
         exp = get_expected_value(pred, q_steps)
         sd = get_standard_deviation(pred, exp, q_steps)
         crps = np.array(pred.crps(y_test))
+        q_pred = pred.qpred(quantiles=quantiles)  # shape: (n_test_times, n_quantiles)
         print(f"Successfully ran EasyUQ on grid point ({lat_idx}, {lon_idx}), {count} / {number_of_grid_points} grid points processed")
-        return exp.astype(np.float32), sd.astype(np.float32), crps.astype(np.float32), lat_idx, lon_idx
+        return exp.astype(np.float32), sd.astype(np.float32), crps.astype(np.float32), q_pred.astype(np.float32), lat_idx, lon_idx
     except Exception as e:
         print(f"Error at grid point ({lat_idx}, {lon_idx}): {e}")
 
@@ -223,8 +225,8 @@ def collect_result(result: tuple) -> None:
     Args:
         result (tuple): Tuple containing the results, latitude and longitude.
     """
-    global results
-    exp, sd, crps, lat, lon = result
+    global results, quantile_results
+    exp, sd, crps, q_pred, lat, lon = result
     expected_len = results.shape[1]
     if exp.shape[0] != expected_len:
         print(f"Shape mismatch at ({lat}, {lon}): got {exp.shape[0]}, expected {expected_len}")
@@ -232,12 +234,13 @@ def collect_result(result: tuple) -> None:
     results[0, :, lat, lon] = exp
     results[1, :, lat, lon] = sd
     results[2, :, lat, lon] = crps
+    quantile_results[:, lat, lon, :] = q_pred
 
 def worker_batch(args):
-    forecasts, targets, batch_indices, split_idx, q_steps = args
+    forecasts, targets, batch_indices, split_idx, q_steps, quantiles = args
     out = []
     for lat, lon in batch_indices:
-        res = run_easyuq_gridwise(forecasts, targets, lat, lon, split_idx, q_steps)
+        res = run_easyuq_gridwise(forecasts, targets, lat, lon, split_idx, q_steps, quantiles)
         if res is not None:
             out.append(res)
     return out
@@ -248,7 +251,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--zarr_dir",
         type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/upsample_22_23.zarr",
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/real_data/upsample_22_231756743198.zarr",
         help="Directory containing forecast zarr files",
     )
     parser.add_argument("--split_ratio", type=float, default=0.5)
@@ -264,6 +267,9 @@ if __name__ == "__main__":
     split_idx = int(args.split_ratio * time_steps)
     test_steps = time_steps - split_idx  
     results = np.zeros((3, test_steps, 721, 1440), dtype=np.float32)
+    quantiles = [0.01, 0.1, 0.25, 0.75, 0.9, 0.99]
+    # Separate array for quantiles: (test_steps, lat, lon, n_quantiles)
+    quantile_results = np.zeros((test_steps, 721, 1440, len(quantiles)), dtype=np.float32)
     count = 0
     t1 = time.time()
 
@@ -279,17 +285,18 @@ if __name__ == "__main__":
 
     batches = np.array_split(windpark_indices_on_lsm, 8)
     print(f"Running EasyUQ on {len(batches)} batches")
-    jobs = [(forecasts, targets, batch, split_idx, args.q_steps) for batch in batches]
+    jobs = [(forecasts, targets, batch, split_idx, args.q_steps, quantiles) for batch in batches]
 
     with mp.Pool(n_proc) as pool:
         all_results = pool.map(worker_batch, jobs)
 
     # flatten and fill your results array
     for batch in all_results:
-        for exp, sd, crps, lat, lon in batch:
+        for exp, sd, crps, q_pred, lat, lon in batch:
             results[0, :, lat, lon] = exp
             results[1, :, lat, lon] = sd
             results[2, :, lat, lon] = crps
+            quantile_results[:, lat, lon, :] = q_pred
 
     t2 = time.time()
     print(f"Time taken: {t2 - t1} seconds")
@@ -308,15 +315,17 @@ if __name__ == "__main__":
             "uq_exp": (("time", "lat", "lon"), results[0]),
             "uq_sd":  (("time", "lat", "lon"), results[1]),
             "uq_crps":(("time", "lat", "lon"), results[2]),
+            "uq_quantiles": (("time", "lat", "lon", "quantile"), quantile_results),
         },
         coords={
             "time": test_times,
             "lat": lat,
             "lon": lon,
+            "quantile": quantiles,
         }
     )
 
     # write it out
-    ds_uq.to_zarr(os.path.join(args.output_dir, "easyuq_output.zarr"), mode="w", consolidated=True)
+    ds_uq.to_zarr(os.path.join(args.output_dir, "easyuq_ups_22_23.zarr"), mode="w", consolidated=True)
 
     print(f"✅ saved EasyUQ results to {os.path.join(args.output_dir, 'easyuq_output.zarr')}") 
