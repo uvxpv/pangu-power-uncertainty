@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import torch
 from pangu_power.era5_data import utils, utils_data
@@ -14,8 +15,9 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 import time
 from pangu_power.finetune.finetune_windparks import create_windpark_dataloaders
 from perlin_numpy import generate_perlin_noise_2d
+from uncertainty_approaches.gaussian_pertubation.gaussian_pertubation import load_mean_stds
 
-def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Tensor, noise_scale: float = 0.01) -> tuple:
+def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Tensor, noise_scale: float = 0.01, mean_stds_path: str = None) -> tuple:
     """
     ! Only works for batch size 1 currently
     Adds 2D Perlin noise (3 octaves) to upper and surface level input tensors.
@@ -40,9 +42,15 @@ def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Te
 
     device = input_upper.device
 
-    # Compute stds for each variable (across spatial dimensions)
-    stds_upper = input_upper.view(1, 5, 13, -1).std(dim=3, keepdim=True).view(1, 5, 13, 1, 1)
-    stds_surface = input_surface.view(1, 4, -1).std(dim=2, keepdim=True).view(1, 4, 1, 1)
+    if mean_stds_path is not None:
+        # Use pre-calculated mean standard deviations
+        stds_upper, stds_surface = load_mean_stds(mean_stds_path)
+        stds_upper = stds_upper.to(device)
+        stds_surface = stds_surface.to(device)
+    else:
+        # Original behavior: compute stds for each variable (across spatial dimensions)
+        stds_upper = input_upper.view(1, 5, 13, -1).std(dim=3, keepdim=True).view(1, 5, 13, 1, 1)
+        stds_surface = input_surface.view(1, 4, -1).std(dim=2, keepdim=True).view(1, 4, 1, 1)
 
     # Spatial dimensions
     H = input_surface.shape[-2]
@@ -51,28 +59,19 @@ def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Te
     # Helper: generate 3-octave Perlin field with specified weights/resolutions.
     # perlin-numpy requires shape to be a multiple of res for each octave; use 48 (lcm of 12,24,48).
     lcm_res = 48
-    H_adj = (H // lcm_res) * lcm_res
-    W_adj = (W // lcm_res) * lcm_res
-    # Ensure at least 1 period in degenerate cases by rounding up if floor led to 0
-    if H_adj == 0:
-        H_adj = lcm_res
-    if W_adj == 0:
-        W_adj = lcm_res
+    H_adj = math.ceil(H / lcm_res) * lcm_res  # 768 for H=721
+    W_adj = math.ceil(W / lcm_res) * lcm_res  # 1440 for W=1440
 
     weights = [0.2, 0.1, 0.05]
     periods = [(12, 12), (24, 24), (48, 48)]
 
     combined = np.zeros((H_adj, W_adj), dtype=np.float32)
     for w, res in zip(weights, periods):
-        perlin = generate_perlin_noise_2d((H_adj, W_adj), res, tileable=(True, False)).astype(np.float32) # only tileable at latitude, through periodicity
+        perlin = generate_perlin_noise_2d((H_adj, W_adj), res, tileable=(False, True)).astype(np.float32) # only tileable at longitude, through periodicity
         combined += w * perlin
 
-    # Resize to (H, W) by cropping and padding with edge values to preserve shape
+    # Resize to (H, W) by cropping 
     combined = combined[:H, :W]
-    pad_h = H - combined.shape[0]
-    pad_w = W - combined.shape[1]
-    if pad_h > 0 or pad_w > 0:
-        combined = np.pad(combined, ((0, pad_h), (0, pad_w)), mode='edge')
 
     perlin_field = torch.from_numpy(combined).to(device=device, dtype=torch.float32)
     perlin_field = perlin_field.unsqueeze(0).unsqueeze(0).unsqueeze(0)  # (1,1,1,H,W)
@@ -88,12 +87,14 @@ def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Te
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/6h_path_lora_in_ups/models/best_model.pth", help="Path to saved model checkpoint")
-    parser.add_argument("--output_dir", type=str, default="./ensemble_forecast_output/real_data", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=100, help="Number of batches to process")
+    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/lora_ups_r16_from_ups/models/best_model.pth", help="Path to saved model checkpoint")
+    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/real_data", help="Directory to save outputs")
+    parser.add_argument("--num_batches", type=int, default=5, help="Number of batches to process")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
-    parser.add_argument("--ensemble_size", type=int, default=50, help="Number of ensemble members")
-    parser.add_argument("--noise_scale", type=float, default=1, help="Scale of the noise (multiplied with per-variable std)")
+    parser.add_argument("--ensemble_size", type=int, default=20, help="Number of ensemble members")
+    parser.add_argument("--noise_scale", type=float, default=1.5, help="Scale of the noise (multiplied with per-variable std)")
+    parser.add_argument("--mean_stds_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/gaussian_pertubation/mean_stds_2022_corrected.zarr", 
+                       help="Path to zarr file with pre-calculated mean standard deviations. If not provided, uses per-sample stds.")
     args = parser.parse_args()
     time_start = time.time()
     already_initialized = False
@@ -125,19 +126,7 @@ if __name__ == "__main__":
     # Sync before all processes start
     if args.dist:
         torch.distributed.barrier()
-    # Load data + constants
-    # 2021-12-21 2021-12-22 ... 2022-12-18 -> currently the testset for the easyuq method
-    # test_loader = create_dataloader(
-    #     '20211220',
-    #     # cfg.PG.TEST.START_TIME,
-    #     '20221218',
-    #     #cfg.PG.TEST.END_TIME,
-    #     cfg.PG.TEST.FREQUENCY,
-    #     cfg.PG.HORIZON,
-    #     1, #cfg.PG.TEST.BATCH_SIZE,
-    #     shuffle=False,
-    #     distributed=args.dist,
-    # )
+
     _, test_loader, _= create_windpark_dataloaders( # TODO: set the validation load to 2023. !We can't use the test loader because its not distributed
         rank, world_size, args.dist
     )
@@ -200,7 +189,7 @@ if __name__ == "__main__":
 
         for m in range(args.ensemble_size):
             perturbed_upper, perturbed_surface = random_noise_perturbation(
-                input_upper.clone(), input_surface.clone(), noise_scale=args.noise_scale
+                input_upper.clone(), input_surface.clone(), noise_scale=args.noise_scale, mean_stds_path=args.mean_stds_path
             )
 
             forecast = model_inference_power(model, perturbed_upper, perturbed_surface, aux_constants)

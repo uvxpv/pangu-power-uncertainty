@@ -14,7 +14,38 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 import time
 from pangu_power.finetune.finetune_windparks import create_windpark_dataloaders
 
-def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Tensor, noise_scale: float = 0.01) -> tuple:
+def load_mean_stds(zarr_path: str) -> tuple:
+    """
+    Load pre-calculated mean standard deviations from zarr file.
+    
+    Args:
+        zarr_path (str): Path to the zarr file containing mean standard deviations
+        
+    Returns:
+        tuple: (upper_stds, surface_stds) as tensors ready for broadcasting
+    """
+    ds = xr.open_zarr(zarr_path)
+
+    # reverse the order of pressure levels
+    upper_stds = ds['upper_std'].values[:, ::-1].copy()
+    surface_stds = ds['surface_std'].values
+    
+    # Load the standard deviations
+    upper_stds = torch.from_numpy(upper_stds).float()  # Shape: (5, 13)
+    surface_stds = torch.from_numpy(surface_stds).float()  # Shape: (4,)
+
+    
+    # Reshape for broadcasting with input tensors
+    # upper_stds: (5, 13) -> (1, 5, 13, 1, 1) for broadcasting with (batch, 5, 13, H, W)
+    # surface_stds: (4,) -> (1, 4, 1, 1) for broadcasting with (batch, 4, H, W)
+    upper_stds = upper_stds.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)  # (1, 5, 13, 1, 1)
+    surface_stds = surface_stds.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)  # (1, 4, 1, 1)
+    
+    return upper_stds, surface_stds
+
+def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Tensor, 
+                            noise_scale: float = 0.01, 
+                            mean_stds_path: str = None) -> tuple:
     """
     ! Only works for batch size 1 currently
     Adds Gaussian noise to upper and surface level input tensors, preserving batch dimension.
@@ -23,6 +54,8 @@ def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Te
         input_upper (torch.Tensor): Tensor of shape (1, 5, 13, H, W)
         input_surface (torch.Tensor): Tensor of shape (1, 4, H, W)
         noise_scale (float): Scale of the noise (multiplied with per-variable std)
+        mean_stds_path (str): Path to zarr file with pre-calculated mean standard deviations.
+                             If None, calculates per-sample stds (original behavior).
 
     Returns:
         tuple: Perturbed tensors of same shape as inputs
@@ -32,9 +65,15 @@ def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Te
 
     device = input_upper.device
 
-    # Compute stds for each variable (across spatial dimensions)
-    stds_upper = input_upper.view(1, 5, 13, -1).std(dim=3, keepdim=True).view(1, 5, 13, 1, 1)
-    stds_surface = input_surface.view(1, 4, -1).std(dim=2, keepdim=True).view(1, 4, 1, 1)
+    if mean_stds_path is not None:
+        # Use pre-calculated mean standard deviations
+        stds_upper, stds_surface = load_mean_stds(mean_stds_path)
+        stds_upper = stds_upper.to(device)
+        stds_surface = stds_surface.to(device)
+    else:
+        # Original behavior: compute stds for each variable (across spatial dimensions)
+        stds_upper = input_upper.view(1, 5, 13, -1).std(dim=3, keepdim=True).view(1, 5, 13, 1, 1)
+        stds_surface = input_surface.view(1, 4, -1).std(dim=2, keepdim=True).view(1, 4, 1, 1)
 
     # Apply noise
     noise_upper = torch.randn_like(input_upper) * stds_upper * noise_scale
@@ -48,12 +87,14 @@ def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Te
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/use_upsample_pretrain2/models/best_model.pth", help="Path to saved model checkpoint")
-    parser.add_argument("--output_dir", type=str, default="./ensemble_forecast_output/real_data", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=100, help="Number of batches to process")
+    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/lora_ups_r16_from_ups/models/best_model.pth", help="Path to saved model checkpoint")
+    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/real_data", help="Directory to save outputs")
+    parser.add_argument("--num_batches", type=int, default=5, help="Number of batches to process")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
-    parser.add_argument("--ensemble_size", type=int, default=50, help="Number of ensemble members")
-    parser.add_argument("--noise_scale", type=float, default=0.2, help="Scale of the noise (multiplied with per-variable std)")
+    parser.add_argument("--ensemble_size", type=int, default=10, help="Number of ensemble members")
+    parser.add_argument("--noise_scale", type=float, default=0.5, help="Scale of the noise (multiplied with per-variable std)")
+    parser.add_argument("--mean_stds_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/gaussian_pertubation/mean_stds_2022_corrected.zarr", 
+                       help="Path to zarr file with pre-calculated mean standard deviations. If not provided, uses per-sample stds.")
     args = parser.parse_args()
     time_start = time.time()
     already_initialized = False
@@ -81,6 +122,15 @@ if __name__ == "__main__":
     model.eval()
     if rank == 0:
         utils.mkdirs(args.output_dir)
+        
+        # Log which standard deviation approach is being used
+        if args.mean_stds_path is not None:
+            print(f"Using pre-calculated mean standard deviations from: {args.mean_stds_path}")
+            if not os.path.exists(args.mean_stds_path):
+                print(f"ERROR: Mean stds file not found at {args.mean_stds_path}")
+                exit(1)
+        else:
+            print("Using per-sample standard deviations (original approach)")
 
     # Sync before all processes start
     if args.dist:
@@ -157,7 +207,9 @@ if __name__ == "__main__":
 
         for m in range(args.ensemble_size):
             perturbed_upper, perturbed_surface = random_noise_perturbation(
-                input_upper.clone(), input_surface.clone(), noise_scale=args.noise_scale
+                input_upper.clone(), input_surface.clone(), 
+                noise_scale=args.noise_scale,
+                mean_stds_path=args.mean_stds_path
             )
 
             forecast = model_inference_power(model, perturbed_upper, perturbed_surface, aux_constants)
