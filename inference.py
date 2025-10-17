@@ -23,11 +23,12 @@ if __name__ == "__main__":
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/Lucca_Upsample_Patch/24/models/best_model.pth", help="Path to saved model checkpoint")
-    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/real_data", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=1000, help="Number of batches to process")
+    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/real_data/lora_ups_r16_from_ups", help="Directory to save outputs")
+    parser.add_argument("--num_batches", type=int, default=2, help="Number of batches to process")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
-    parser.add_argument("--filename", type=str, default="Lucca_Upsample_Patch", help="Filename to save outputs")
+    parser.add_argument("--filename", type=str, default="Test_Run", help="Filename to save outputs")
     parser.add_argument("--resume", action="store_true", default=False, help="Resume adding to existing zarr file instead of overwriting")
+    parser.add_argument("--use_windpark_indices", action="store_true", default=False, help="Use real data if true, else synthetic data")
     args = parser.parse_args()
     try:
         if args.dist:
@@ -55,11 +56,18 @@ if __name__ == "__main__":
         torch.distributed.barrier()
 
     # write test_loader in middle to get parallelized inference
-    train_loader, test_loader, val_loader = create_windpark_dataloaders(
-        rank=rank,
-        world_size=world_size,
-        distributed=args.dist,
-    )
+    if args.use_windpark_indices:
+        _, test_loader, _ = create_windpark_dataloaders(rank, world_size, args.dist)
+    else: 
+        test_loader = create_dataloader(
+            cfg.PG.TEST.START_TIME,
+            cfg.PG.TEST.END_TIME,
+            cfg.PG.TEST.FREQUENCY,
+            cfg.PG.HORIZON,
+            cfg.PG.TEST.BATCH_SIZE,
+            True,
+            args.dist,
+        )
 
     if rank == 0:
         if args.resume:
@@ -79,6 +87,11 @@ if __name__ == "__main__":
                 import shutil
                 shutil.rmtree(out_path)
 
+    lsm_expanded = load_land_sea_mask(device)
+    # sum over all dimension (it is 2 dimensional)
+    lsm_sum = lsm_expanded.sum().item()
+
+
     aux_constants = utils_data.loadAllConstants(device=device)
     lat = test_loader.dataset.era5_surface["latitude"].values
     lon = test_loader.dataset.era5_surface["longitude"].values
@@ -87,23 +100,45 @@ if __name__ == "__main__":
     for batch_id, batch in enumerate(test_loader):
         if batch_id >= args.num_batches:
             break
+        else:
+            if args.use_windpark_indices:
+                (
+                    input_upper,
+                    input_surface,
+                    _,
+                    target_power,
+                    _,
+                    _,
+                    periods,
+                    _input_mask, 
+                    output_mask,
+                ) = batch   
+            else:
+                (
+                    input_upper,
+                    input_surface,
+                    _,
+                    target_power,
+                    _,
+                    _,
+                    periods,
+                ) = batch
+                output_mask = None
 
-        (
-            input_upper,
-            input_surface,
-            _,
-            target_power,
-            _,
-            _,
-            periods,
-            _input_mask, 
-            _output_mask,
-        ) = batch
-
-        print(f"Inference batch {batch_id} out of {len(test_loader) - 1} batches")
+        print(f"Inference batch {batch_id} out of {len(min(args.num_batches, len(test_loader) - 1))} batches")
         input_upper = input_upper.to(device)
         input_surface = input_surface.to(device)
         target_power = target_power.to(device)
+        B = input_upper.shape[0]
+
+        # Per-sample valid counts (or zeros if no mask provided)
+        if output_mask is not None:
+            output_mask_tensor = torch.as_tensor(output_mask, device=device)     # (B, H, W) or (B, 1, H, W)
+            mask_dims = output_mask_tensor.dim()
+            # collapse spatial dims, keep batch
+            mask_sum_tensor = output_mask_tensor.view(B, -1).sum(dim=1).to(torch.int64)  # (B,)
+        else:
+            mask_sum_tensor = torch.zeros(B, dtype=torch.int64, device=device)
 
         forecast = model_inference_power(model, input_upper, input_surface, aux_constants)
 
@@ -121,27 +156,36 @@ if __name__ == "__main__":
         gathered_forecasts = [torch.zeros_like(forecast_tensor) for _ in range(world_size)]
         gathered_targets = [torch.zeros_like(target_tensor) for _ in range(world_size)]
         gathered_timestamps = [torch.zeros_like(timestamp_tensor) for _ in range(world_size)]
+        gathered_mask_sums = [torch.zeros_like(mask_sum_tensor) for _ in range(world_size)]
 
         if args.dist:
             torch.distributed.barrier()
             torch.distributed.all_gather(gathered_forecasts, forecast_tensor)
             torch.distributed.all_gather(gathered_targets, target_tensor)
             torch.distributed.all_gather(gathered_timestamps, timestamp_tensor)
+            torch.distributed.all_gather(gathered_mask_sums, mask_sum_tensor)
         else:
             gathered_forecasts[0] = forecast_tensor
             gathered_targets[0] = target_tensor
             gathered_timestamps[0] = timestamp_tensor
+            gathered_mask_sums[0] = mask_sum_tensor
 
         if rank == 0:
             for i in range(world_size):
                 f_np = gathered_forecasts[i].detach().cpu().numpy()
                 t_np = gathered_targets[i].detach().cpu().numpy()
                 ts = np.datetime64(int(gathered_timestamps[i].detach().cpu().item()), 'ns')
+                if output_mask is not None:
+                    valid_count_val = int(gathered_mask_sums[i].detach().cpu().item())
+                else:
+                    valid_count_val = lsm_sum
 
                 batch_ds = xr.Dataset(
                     {
                         "forecast": (["time", "lat", "lon"], np.expand_dims(f_np, axis=0)),
                         "target": (["time", "lat", "lon"], np.expand_dims(t_np, axis=0)),
+                        # number of valid gridpoints used for loss at this timestamp
+                        "valid_count": (["time"], np.array([valid_count_val], dtype=np.int64)),
                     },
                     coords={
                         "time": np.array([ts]),
