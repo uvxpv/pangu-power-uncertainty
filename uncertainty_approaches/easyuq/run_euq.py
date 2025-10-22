@@ -140,14 +140,16 @@ def run_easyuq_gridwise(
         sd = get_standard_deviation(pred, exp, q_steps)
         crps = np.array(pred.crps(y_test))
         q_pred = pred.qpred(quantiles=quantiles)  # shape: (n_test_times, n_quantiles)
+        pit_vals = pred.pit(y_test)
         print(
-            f"Successfully ran EasyUQ on grid point ({lat_idx}, {lon_idx}), {count} / {number_of_grid_points} grid points processed"
+            f"Successfully ran EasyUQ on grid point ({lat_idx}, {lon_idx}), {count} / {number_of_grid_points/8} grid points processed"
         )
         return (
             exp.astype(np.float32),
             sd.astype(np.float32),
             crps.astype(np.float32),
             q_pred.astype(np.float32),
+            pit_vals.astype(np.float32),
             lat_idx,
             lon_idx,
         )
@@ -323,6 +325,7 @@ if __name__ == "__main__":
     quantile_results = np.zeros(
         (test_steps, 721, 1440, len(quantiles)), dtype=np.float32
     )
+    pit_arr = np.full((test_steps, 721, 1440), np.nan, dtype=np.float32)
     count = 0
     t1 = time.time()
 
@@ -359,11 +362,12 @@ if __name__ == "__main__":
 
     # flatten and fill your results array
     for batch in all_results:
-        for exp, sd, crps, q_pred, lat, lon in batch:
+        for exp, sd, crps, q_pred, pit_vals, lat, lon in batch:
             results[0, :, lat, lon] = exp
             results[1, :, lat, lon] = sd
             results[2, :, lat, lon] = crps
             quantile_results[:, lat, lon, :] = q_pred
+            pit_arr[:, lat, lon] = pit_vals
 
     t2 = time.time()
     print(f"Time taken: {t2 - t1} seconds")
@@ -377,6 +381,7 @@ if __name__ == "__main__":
             "uq_sd": (("time", "lat", "lon"), results[1]),
             "uq_crps": (("time", "lat", "lon"), results[2]),
             "uq_quantiles": (("time", "lat", "lon", "quantile"), quantile_results),
+            "pit": (("time", "lat", "lon"), pit_arr),
         },
         coords={
             "time": test_times,
