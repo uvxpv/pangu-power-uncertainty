@@ -17,7 +17,7 @@ from pangu_power.finetune.finetune_windparks import create_windpark_dataloaders
 from perlin_numpy import generate_perlin_noise_2d
 from uncertainty_approaches.gaussian_pertubation.gaussian_pertubation import load_mean_stds
 
-def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Tensor, noise_scale: float = 0.01, mean_stds_path: str = None) -> tuple:
+def perlin_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Tensor, noise_scale: float = 0.01, stds_upper: torch.Tensor = None, stds_surface: torch.Tensor = None) -> tuple:
     """
     ! Only works for batch size 1 currently
     Adds 2D Perlin noise (3 octaves) to upper and surface level input tensors.
@@ -33,6 +33,7 @@ def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Te
         input_upper (torch.Tensor): Tensor of shape (1, 5, 13, H, W)
         input_surface (torch.Tensor): Tensor of shape (1, 4, H, W)
         noise_scale (float): Global scale factor applied to the combined Perlin field
+        mean_stds_path (str): Path to zarr file with pre-calculated mean standard deviations
 
     Returns:
         tuple: Perturbed tensors of same shape as inputs
@@ -42,9 +43,8 @@ def random_noise_perturbation(input_upper: torch.Tensor, input_surface: torch.Te
 
     device = input_upper.device
 
-    if mean_stds_path is not None:
+    if stds_upper is not None and stds_surface is not None:
         # Use pre-calculated mean standard deviations
-        stds_upper, stds_surface = load_mean_stds(mean_stds_path)
         stds_upper = stds_upper.to(device)
         stds_surface = stds_surface.to(device)
     else:
@@ -98,6 +98,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     time_start = time.time()
     already_initialized = False
+
+    stds_upper, stds_surface = load_mean_stds(args.mean_stds_path)
+
 
     try:
         if args.dist:
@@ -188,8 +191,8 @@ if __name__ == "__main__":
         forecast_batch = []
 
         for m in range(args.ensemble_size):
-            perturbed_upper, perturbed_surface = random_noise_perturbation(
-                input_upper.clone(), input_surface.clone(), noise_scale=args.noise_scale, mean_stds_path=args.mean_stds_path
+            perturbed_upper, perturbed_surface = perlin_noise_perturbation(
+                input_upper.clone(), input_surface.clone(), noise_scale=args.noise_scale, stds_upper=stds_upper, stds_surface=stds_surface
             )
 
             forecast = model_inference_power(model, perturbed_upper, perturbed_surface, aux_constants)

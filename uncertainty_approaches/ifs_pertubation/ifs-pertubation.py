@@ -16,8 +16,8 @@ import time
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/lora-conv/24/models/best_model.pth", help="Path to saved model checkpoint")
-    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/ifs-pertubation", help="Directory to save outputs")
+    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/Lucca_Upsample_Patch/24/models/best_model.pth", help="Path to saved model checkpoint")
+    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/ifs-pertubation_Upsample_Patch_22", help="Directory to save outputs")
     parser.add_argument("--num_batches", type=int, default=500, help="Number of batches to process, per accelerator")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     args = parser.parse_args()

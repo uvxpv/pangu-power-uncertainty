@@ -321,7 +321,7 @@ class WindParkDataset(Dataset):
         target_upper, target_surface = self._xr_era5_to_numpy(target_upper_ds, target_surface_ds)
         
         # Get wind park generation data
-        # here we get 2 arrays of shape (22,), indicating the indices and corresponding capacity factors of the wind parks at the given time
+        # here we get 2 arrays of shape (25,), indicating the indices and corresponding capacity factors of the wind parks at the given time
         # zeros only appear if the capacity / or generation is not well defined
         input_wp_gen, input_wp_mask = self._get_windpark_generation(start_time)
         target_wp_gen, target_wp_mask = self._get_windpark_generation(end_time)
