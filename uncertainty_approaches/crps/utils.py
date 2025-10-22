@@ -157,7 +157,7 @@ def visualize_crps_europe(crps_data, valid_lsm_indices, time_idx=None, save_path
         water_base = np.full_like(plot_data_full, np.nan)
         water_base[water_mask_europe] = 0.0
         cmap_water = ListedColormap([water_color])
-        cmap_water.set_bad('white')
+        cmap_water.set_bad('#f0f0f0')
         
         windpark_overlay = np.full_like(plot_data_full, np.nan)
         if windpark_mask_europe is not None:
@@ -229,14 +229,14 @@ def visualize_crps_europe(crps_data, valid_lsm_indices, time_idx=None, save_path
         title = 'Mean CRPS across Europe (Land in White)'
         filename_suffix = '_mean'
     fig, ax = plt.subplots(1, 1, figsize=(5, 3), dpi=300)
-    cmap = plt.colormaps['coolwarm'].copy()
+    cmap = plt.colormaps['cividis'].copy()
     cmap.set_bad('white')
     if vmin is None:
         vmin = np.nanmin(plot_data)
     if vmax is None:
         vmax = np.nanmax(plot_data)
     plot = ax.imshow(plot_data, cmap=cmap, origin='upper', vmin=vmin, vmax=vmax)
-    ax.set_title(title, fontsize=14)
+    # ax.set_title(title, fontsize=14)
     plt.colorbar(plot, ax=ax, fraction=0.0325, pad=0.03, label='CRPS')
     ax.set_xticks([])
     ax.set_yticks([])
