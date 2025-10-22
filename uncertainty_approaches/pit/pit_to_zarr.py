@@ -23,6 +23,7 @@ from uncertainty_approaches.easyuq.run_euq import (
 )
 
 
+# mid-rank rule creates many pit values around 0.5, because of the clipping at 0 and 1
 def _pit_midrank_1d(forecast_members: np.ndarray, observation: float) -> float:
     """Compute deterministic PIT using mid-rank handling of ties for one point/time.
 
@@ -48,15 +49,45 @@ def _pit_midrank_1d(forecast_members: np.ndarray, observation: float) -> float:
     return np.float32((k + 0.5 * ties) / float(n))
 
 
+def pit_randomized_rank_1d(
+    forecast_members: np.ndarray, observation: float, rng=None
+) -> float:
+    """
+    Randomized PIT for an ensemble (handles discrete/step ECDF properly).
+    Returns NaN if observation is non-finite or no valid members.
+    """
+    if rng is None:
+        rng = np.random.default_rng()
+
+    y = np.float32(observation)
+    if not np.isfinite(y):
+        return np.nan
+
+    f = np.asarray(forecast_members, dtype=np.float32)
+    valid = np.isfinite(f)
+    n = int(np.count_nonzero(valid))
+    if n == 0:
+        return np.nan
+
+    fv = f[valid]
+    a = int(np.count_nonzero(fv < y))
+    b = int(np.count_nonzero(fv <= y))
+    u = rng.random()
+    return np.float32((a + u * (b - a)) / (n + 1))
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--use_windpark_indices', type=bool, default=True)
+    parser.add_argument("--use_windpark_indices", type=bool, default=True)
     args = parser.parse_args()
     use_windpark_indices = args.use_windpark_indices
 
     # Configuration
-    input_zarr = '/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/real_data/Perlin_1757839353_1.zarr'
-    output_zarr = f'/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/real_data/Perlin_1757839353_1_pit.zarr'
+    input_zarr = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/hyperparam_search_perlin_real_0.98_final/Perlin_ns0.98.zarr"
+    output_zarr = os.path.join(
+        os.path.dirname(input_zarr),
+        os.path.basename(input_zarr).replace(".zarr", "_pit.zarr"),
+    )
 
     # Create output directory
     os.makedirs(os.path.dirname(output_zarr), exist_ok=True)
@@ -67,15 +98,17 @@ def main():
 
     # Get data and load all into memory for faster computation (analogous to CRPS script)
     print("Loading data into memory...")
-    forecast = ds['forecast'].load()  # (ensemble, time, lat, lon)
-    target = ds['target'].load()      # (time, lat, lon)
+    forecast = ds["forecast"].load()  # (ensemble, time, lat, lon)
+    target = ds["target"].load()  # (time, lat, lon)
     print("Data loaded into memory successfully!")
 
     print("Loading land-sea mask...")
     lsm = load_lsm_for_easyuq(device="cpu")
     lsm_indices = get_valid_lsm_indices(lsm)
     if use_windpark_indices:
-        windpark_indices = get_valid_windpark_indices(xr.open_zarr(cfg.__C.REAL_WINDPARKS.DATA_PATH))
+        windpark_indices = get_valid_windpark_indices(
+            xr.open_zarr(cfg.__C.REAL_WINDPARKS.DATA_PATH)
+        )
         # speed up using numpy list comprehension
         valid_lsm_indices = [idx for idx in windpark_indices if idx in lsm_indices]
     else:
@@ -83,22 +116,25 @@ def main():
     print(f"Found {len(valid_lsm_indices)} valid sea points")
 
     # Stack spatial dimensions and extract sea points only
-    fc_flat = forecast.stack(space=("lat", "lon"))   # (ensemble, time, space)
-    obs_flat = target.stack(space=("lat", "lon"))    # (time, space)
+    fc_flat = forecast.stack(space=("lat", "lon"))  # (ensemble, time, space)
+    obs_flat = target.stack(space=("lat", "lon"))  # (time, space)
 
     # Convert valid indices to flat indices
-    n_lon = int(lsm.shape[1])   # 1440
+    n_lon = int(lsm.shape[1])  # 1440
     flat_idx = [ilat * n_lon + ilon for ilat, ilon in valid_lsm_indices]
 
     # Extract only sea points - faster
-    fc_sea = fc_flat.isel(space=flat_idx)    # (ensemble, time, space_sea)
+    fc_sea = fc_flat.isel(space=flat_idx)  # (ensemble, time, space_sea)
     obs_sea = obs_flat.isel(space=flat_idx)  # (time, space_sea)
 
-    print(f"Computing PIT only for {len(flat_idx)} sea points (instead of all {fc_flat.shape[-1]} points)...")
+    print(
+        f"Computing PIT only for {len(flat_idx)} sea points (instead of all {fc_flat.shape[-1]} points)..."
+    )
 
     # Compute PIT only on sea points
     pit_sea = xr.apply_ufunc(
-        _pit_midrank_1d,
+        # _pit_midrank_1d,
+        pit_randomized_rank_1d,
         fc_sea,
         obs_sea,
         input_core_dims=[["ensemble"], []],
@@ -134,13 +170,13 @@ def main():
 
     # Add metadata
     pit_masked.attrs = {
-        'long_name': 'Probability Integral Transform (PIT)',
-        'units': '1',
-        'description': 'PIT computed from ensemble forecasts with deterministic mid-rank tie handling; land points set to NaN',
-        'tie_handling': 'mid-rank (k + 0.5 * ties) / N',
-        'computation_date': datetime.now().isoformat(),
-        'source_file': input_zarr,
-        'valid_sea_points': len(valid_lsm_indices),
+        "long_name": "Probability Integral Transform (PIT)",
+        "units": "1",
+        "description": "PIT computed from ensemble forecasts with deterministic mid-rank tie handling; land points set to NaN",
+        "tie_handling": "mid-rank (k + 0.5 * ties) / N",
+        "computation_date": datetime.now().isoformat(),
+        "source_file": input_zarr,
+        "valid_sea_points": len(valid_lsm_indices),
     }
 
     # Data is already computed, just assign
@@ -148,27 +184,27 @@ def main():
     pit_computed = pit_masked
 
     # Create output dataset
-    output_ds = xr.Dataset({'pit': pit_computed})
+    output_ds = xr.Dataset({"pit": pit_computed})
 
     # Add global attributes
     output_ds.attrs = {
-        'title': 'PIT from Ensemble Forecasts',
-        'source': 'Computed from ensemble forecasts using deterministic mid-rank PIT',
-        'creation_date': datetime.now().isoformat(),
-        'input_file': input_zarr,
-        'land_points_masked': True,
+        "title": "PIT from Ensemble Forecasts",
+        "source": "Computed from ensemble forecasts using deterministic mid-rank PIT",
+        "creation_date": datetime.now().isoformat(),
+        "input_file": input_zarr,
+        "land_points_masked": True,
     }
 
     # Save to Zarr with compression
     print(f"Saving to {output_zarr}...")
     encoding = {
-        'pit': {
-            'compressor': zarr.Blosc(cname='zstd', clevel=3),
-            'chunks': (46, 91, 180),
+        "pit": {
+            "compressor": zarr.Blosc(cname="zstd", clevel=3),
+            "chunks": (46, 91, 180),
         },
     }
 
-    output_ds.to_zarr(output_zarr, mode='w', encoding=encoding)
+    output_ds.to_zarr(output_zarr, mode="w", encoding=encoding)
 
     # Print statistics
     sea_pit = pit_computed.where(~np.isnan(pit_computed))
@@ -189,5 +225,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
