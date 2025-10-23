@@ -315,8 +315,8 @@ def train(
         The best model based on validation loss.
     """
     # Elias Setup
-    # criterion = nn.L1Loss(reduction="none")
-    criterion = torch.nn.SmoothL1Loss(beta=0.02)
+    criterion = nn.L1Loss(reduction="none")
+    # criterion = torch.nn.SmoothL1Loss(beta=0.02)
 
     epochs = cfg.PG.TRAIN.EPOCHS
     best_loss = float("inf")
@@ -497,6 +497,7 @@ def train_one_epoch(
             scaled_loss = loss * (n_local.float() / n_avg)
         else:
             scaled_loss = loss
+            n_local = amount_of_datapoints_per_rank
         # Backpropagation
         # new line after print so ranks don't print in the same line 
         print(f"Rank {rank} Loss: {loss.item()}, scaled loss: {scaled_loss.item()}")

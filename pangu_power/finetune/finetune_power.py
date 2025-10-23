@@ -1,4 +1,5 @@
 import os
+import sys
 from argparse import Namespace
 from typing import List
 import torch
@@ -30,7 +31,7 @@ Finetune pangu_power on the energy dataset
 """
 
 
-def _setup_lora(model: torch.nn.Module, modules_to_save: List[str]) -> torch.nn.Module:
+def _setup_lora(model: torch.nn.Module, modules_to_save: List[str], is_checkpoint: bool = False) -> torch.nn.Module:
     """Sets up LoRA for the model
 
     Parameters
@@ -49,16 +50,36 @@ def _setup_lora(model: torch.nn.Module, modules_to_save: List[str]) -> torch.nn.
     # Get all linear layers in the model. They will be tuned by LoRA.
     target_modules = []
     for n, m in model.named_modules():
-        if isinstance(m, nn.Linear):
-            target_modules.append(n)
+        # Exclude modules that are themselves or children of modules_to_save
+        if not any(n == mod or n.startswith(mod + ".") for mod in modules_to_save):
+            if isinstance(m, nn.Linear):
+                # # if its the upsample or downsample layer, use lora
+                # if "upsample" in n or "downsample" in n:
+                #     print(f"Adding {n} to target modules")
+                target_modules.append(n)
 
-    config = LoraConfig(
-        r=cfg.LORA.R,
-        lora_alpha=cfg.LORA.LORA_ALPHA,
-        target_modules=target_modules,
-        lora_dropout=cfg.LORA.LORA_DROPOUT,
-        modules_to_save=modules_to_save,
-    )
+
+    if not is_checkpoint:
+        config = LoraConfig(
+            r=cfg.LORA.R,
+            lora_alpha=cfg.LORA.LORA_ALPHA,
+            target_modules=target_modules,
+            lora_dropout=cfg.LORA.LORA_DROPOUT,
+            modules_to_save=modules_to_save,
+        )
+    else:
+        # currently one has to hardcode this case. TODO: use the workflow from huggingface also for saving the adapter separately
+        # dimension currently can only be looked up in the checkpoint, because of the way the checkpoint is saved
+        # alpha can't even be seen in the checkpoint, but is most of the time 2*r
+        # this loading will fail if you change r or alpha between loading the checkpoint and continuing
+        # in this case manually set r and alpha to what the checkpoint had
+        config = LoraConfig(
+            r=cfg.LORA.R,
+            lora_alpha=cfg.LORA.LORA_ALPHA,
+            target_modules=target_modules,
+            lora_dropout=cfg.LORA.LORA_DROPOUT,
+            modules_to_save=modules_to_save,
+        )
 
     peft_model = get_peft_model(model, config)  # type: ignore
     return peft_model
@@ -124,57 +145,49 @@ def load_model(device: torch.device) -> torch.nn.Module:
 
         if isinstance(checkpoint, dict):
             state_dict = checkpoint["model"]
+        else: 
+            state_dict = checkpoint.state_dict()
 
-            # Detect LoRA weights
-            ckpt_has_lora = any("lora_" in k for k in state_dict.keys())
+        # Detect LoRA weights
+        ckpt_has_lora = any("lora_" in k for k in state_dict.keys())
 
-            # IMPORTANT: if the checkpoint has LoRA OR you plan to use LoRA now,
-            # you MUST build the same LoRA+modules_to_save structure BEFORE loading.
-            if cfg.POWER.LORA or ckpt_has_lora:
-                # Ensure patch-recovery modules are wrapped as modules_to_save
+        # IMPORTANT: if the checkpoint has LoRA OR you plan to use LoRA now,
+        # you MUST build the same LoRA+modules_to_save structure BEFORE loading.
+        if cfg.POWER.LORA or ckpt_has_lora:
+            # Ensure patch-recovery modules are wrapped as modules_to_save
+            if ckpt_has_lora:
+                model = _setup_lora(model, req_grad_layers, is_checkpoint=True)
+
+            incompatible = model.load_state_dict(state_dict, strict=False)
+            if getattr(incompatible, "missing_keys", None) or getattr(incompatible, "unexpected_keys", None):
+                print("[load_model] Incompatible keys when loading:")
+                print("  missing:", getattr(incompatible, "missing_keys", []))
+                print("  unexpected:", getattr(incompatible, "unexpected_keys", []))
+
+            if ckpt_has_lora:
+                # You want to train e.g. patch-recovery without LoRA effects, but after loading Lora Checkpoint:
+                # bake LoRA into the base weights and remove the adapters
+                try:
+                    model = model.merge_and_unload()
+                except AttributeError:
+                    # Older peft versions – fallback: require peft>=0.6 for merge_and_unload
+                    raise RuntimeError("PEFT merge_and_unload() not available; please upgrade PEFT.")
+
+            if not cfg.POWER.LORA:
+
+                # Now set grads only for your patch layer(s)
+                set_requires_grad(model, req_grad_layers)
+                # call after set_requires_grad(...)
+                _debug_print_trainables(model)
+            else:
+                # You are training with LoRA this run: freeze everything except requested layers if you want
                 model = _setup_lora(model, req_grad_layers)
 
-                incompatible = model.load_state_dict(state_dict, strict=False)
-                if getattr(incompatible, "missing_keys", None) or getattr(incompatible, "unexpected_keys", None):
-                    print("[load_model] Incompatible keys when loading:")
-                    print("  missing:", getattr(incompatible, "missing_keys", []))
-                    print("  unexpected:", getattr(incompatible, "unexpected_keys", []))
+        else:
+            # No LoRA in ckpt and none desired now – plain load
+            incompatible = model.load_state_dict(state_dict, strict=True)
+            set_requires_grad(model, req_grad_layers)
 
-                if not cfg.POWER.LORA:
-                    # You want to train e.g. patch-recovery without LoRA effects, but after loading Lora Checkpoint:
-                    # bake LoRA into the base weights and remove the adapters
-                    try:
-                        model = model.merge_and_unload()
-                    except AttributeError:
-                        # Older peft versions – fallback: require peft>=0.6 for merge_and_unload
-                        raise RuntimeError("PEFT merge_and_unload() not available; please upgrade PEFT.")
-                    # Now set grads only for your patch layer(s)
-                    set_requires_grad(model, req_grad_layers)
-                    # call after set_requires_grad(...)
-                    _debug_print_trainables(model)
-                else:
-                    # You are training with LoRA this run: freeze everything except requested layers if you want
-                    set_requires_grad(model, req_grad_layers)
-
-            else:
-                # No LoRA in ckpt and none desired now – plain load
-                incompatible = model.load_state_dict(state_dict, strict=True)
-                set_requires_grad(model, req_grad_layers)
-
-        else:  # checkpoint is a full model object
-            # Detect LoRA weights in full model checkpoint
-            names = [n for n,_ in model.named_parameters()]
-            ckpt_has_lora = any("lora_" in n for n in names)
-            if ckpt_has_lora and not cfg.POWER.LORA:
-                model = model.merge_and_unload()   # <- bake LoRA into base and drop adapters
-                set_requires_grad(model, req_grad_layers)
-            elif not ckpt_has_lora and cfg.POWER.LORA:
-                model = _setup_lora(model, req_grad_layers)
-            else:
-                model = checkpoint.to(device) # here it doesn't matter what you set in the config file, because the model is already loaded with everything including the set gradient layers
-                set_requires_grad(model, req_grad_layers)
-            
-            _debug_print_trainables(model)
         # Initialize model w/ pangu weights
     else:
         model.load_pangu_state_dict(device)
@@ -431,12 +444,37 @@ def main(
         optimizer, milestones=[25, 50], gamma=0.5
     )
     start_epoch = args.start_epoch
+    resumed = False
 
-    # Manually step the scheduler to the correct epoch
-    if start_epoch > 1:
-        for epoch in range(start_epoch - 1):
-            print(f"Step: {epoch}")
-            lr_scheduler.step(epoch)
+    if cfg.POWER.USE_CHECKPOINT:
+        # TODO: check this again as https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html 
+        # says one should load the scheduler first
+        checkpoint = torch.load(cfg.POWER.CHECKPOINT, map_location=device)
+        if isinstance(checkpoint, dict) and all(k in checkpoint for k in ("optimizer", "lr_scheduler")):
+            try:
+                optimizer.load_state_dict(checkpoint["optimizer"])
+                resumed = True
+            except Exception as e:
+                if rank == 0:
+                    logger.warning(f"Optimizer state not loaded ({e.__class__.__name__}); "
+                                "likely different trainable params. Using fresh optimizer.")
+            # only try scheduler if optimizer loaded (keeps them in sync)
+            if resumed:
+                try:
+                    lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
+                except Exception as e:
+                    resumed = False
+                    if rank == 0:
+                        logger.warning(f"LR scheduler state not loaded ({e.__class__.__name__}); "
+                                    "using fresh scheduler.")
+                if "epoch" in checkpoint:
+                    start_epoch = checkpoint["epoch"] + 1
+
+    # Align LR schedule if we did NOT resume scheduler state.
+    # Keep user-provided start_epoch as-is 
+    if not resumed and start_epoch > 1:
+        for ep in range(start_epoch - 1):
+            lr_scheduler.step(ep)
 
     try:
         model = train(

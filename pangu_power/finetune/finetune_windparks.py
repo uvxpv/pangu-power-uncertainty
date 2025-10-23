@@ -10,7 +10,7 @@ from torch.optim import AdamW
 from torch.optim.adam import Adam
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.data.distributed import DistributedSampler
-from torch.distributed import  destroy_process_group
+from torch.distributed import destroy_process_group
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils import data
 import logging
@@ -29,7 +29,7 @@ def create_windpark_dataloaders(
 ) -> tuple:
     """
     Create data loaders for wind park training.
-    
+
     Parameters
     ----------
     rank : int
@@ -38,7 +38,7 @@ def create_windpark_dataloaders(
         Total number of processes
     distributed : bool
         Whether to use distributed training
-        
+
     Returns
     -------
     tuple
@@ -47,10 +47,11 @@ def create_windpark_dataloaders(
     # Wind park data paths
     windpark_data_path = cfg.REAL_WINDPARKS.DATA_PATH
     era5_path = cfg.ERA5_PATH_21_22_23
-    
+    old_era5_path = cfg.ERA5_PATH
+
     # Create datasets with proper date splits
     train_dataset = WindParkDataset(
-        filepath_era5=era5_path,
+        filepath_era5=old_era5_path,
         filepath_windpark=windpark_data_path,
         startDate=cfg.REAL_WINDPARKS.TRAIN.START_TIME,
         endDate=cfg.REAL_WINDPARKS.TRAIN.END_TIME,
@@ -58,9 +59,9 @@ def create_windpark_dataloaders(
         horizon=cfg.PG.HORIZON,
         seed=cfg.GLOBAL.SEED,
     )
-    
+
     val_dataset = WindParkDataset(
-        filepath_era5=era5_path,
+        filepath_era5=era5_path,  # TODO: make it explicit which era5 path to use. For RFP we need the old one because of the past states
         filepath_windpark=windpark_data_path,
         startDate=cfg.REAL_WINDPARKS.VAL.START_TIME,
         endDate=cfg.REAL_WINDPARKS.VAL.END_TIME,
@@ -68,32 +69,41 @@ def create_windpark_dataloaders(
         horizon=cfg.PG.HORIZON,
         seed=cfg.GLOBAL.SEED,
     )
-    
+
     test_dataset = WindParkDataset(
         filepath_era5=era5_path,
         filepath_windpark=windpark_data_path,
         startDate=cfg.REAL_WINDPARKS.TEST.START_TIME,
-        endDate=cfg.REAL_WINDPARKS.TEST.END_TIME,  
+        endDate=cfg.REAL_WINDPARKS.TEST.END_TIME,
         freq=cfg.REAL_WINDPARKS.TEST.FREQUENCY,
         horizon=cfg.PG.HORIZON,
         seed=cfg.GLOBAL.SEED,
     )
-    
+
     # Create samplers for distributed training if needed
     if distributed:
         train_sampler = DistributedSampler(
-            train_dataset, num_replicas=world_size, rank=rank, shuffle=True, drop_last=True
+            train_dataset,
+            num_replicas=world_size,
+            rank=rank,
+            shuffle=True,
+            drop_last=True,
         )
         shuffle_train = False
+        # TODO: change back to False for shuffle
         val_sampler = DistributedSampler(
-            val_dataset, num_replicas=world_size, rank=rank, shuffle=False, drop_last=True
+            val_dataset,
+            num_replicas=world_size,
+            rank=rank,
+            shuffle=True,
+            drop_last=True,
         )
-    else: # TODO: parallelize validation and test
+    else:  # TODO: parallelize test
         train_sampler = None
         val_sampler = None
         test_sampler = None
         shuffle_train = True
-    
+
     # Create data loaders
     train_loader = data.DataLoader(
         train_dataset,
@@ -103,7 +113,7 @@ def create_windpark_dataloaders(
         num_workers=0,
         pin_memory=True,
     )
-    
+
     val_loader = data.DataLoader(
         val_dataset,
         batch_size=cfg.PG.VAL.BATCH_SIZE,
@@ -112,7 +122,7 @@ def create_windpark_dataloaders(
         num_workers=0,
         pin_memory=True,
     )
-    
+
     test_loader = data.DataLoader(
         test_dataset,
         batch_size=cfg.PG.TEST.BATCH_SIZE,
@@ -121,14 +131,13 @@ def create_windpark_dataloaders(
         num_workers=0,
         pin_memory=True,
     )
-    
+
     if rank == 0:
         print(f"Created wind park data loaders:")
         print(f"  Train: {len(train_dataset)} samples")
         print(f"  Val: {len(val_dataset)} samples")
         print(f"  Test: {len(test_dataset)} samples")
 
-    
     return train_loader, val_loader, test_loader
 
 
@@ -140,7 +149,7 @@ def main_windpark(
 ) -> None:
     """
     Main training function for wind park fine-tuning.
-    
+
     Parameters
     ----------
     rank : int
@@ -153,11 +162,11 @@ def main_windpark(
         Total number of processes
     """
     # Setup distributed training if enabled
-    distributed = args.dist if hasattr(args, 'dist') else False
+    distributed = args.dist if hasattr(args, "dist") else False
 
     # Create result directory
     res_path = os.path.join(cfg.PG_OUT_PATH, "real_data", args.type_net)
-    
+
     if rank == 0:
         utils.mkdirs(res_path)
         writer = setup_writer(res_path)
@@ -169,38 +178,31 @@ def main_windpark(
 
     device = torch.device(f"cuda:{local_rank}")
     torch.cuda.set_device(device)
-    
+
     # Create data loaders
     train_loader, val_loader, test_loader = create_windpark_dataloaders(
         rank, world_size, distributed
     )
-    print(f"Train loader: {len(train_loader)}")
-    print(f"Train loader / world size: {len(train_loader) / world_size}")
-    
+    if rank == 0:
+        print(f"Train loader: {len(train_loader)}")
+
     # Load model
     model = load_model(device)
-    
+
     if distributed:
         model = DDP(model, device_ids=[local_rank])
 
     # If static graph is not set, LoRA returns errors.
     if cfg.POWER.LORA:
         model._set_static_graph()
-    
+
     # Setup optimizer and scheduler
     optimizer = AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
-        weight_decay=2e-4,
-        lr=3e-5, # 1e-5 to5e-5
+        weight_decay=1e-5,
+        lr=5e-4,  # 1e-5 to5e-5
         betas=(0.9, 0.999),
     )
-    # Elias Setup
-    #     optimizer = Adam(
-    #     filter(lambda p: p.requires_grad, model.parameters()),
-    #     lr=cfg.PG.TRAIN.LR,
-    #     weight_decay=cfg.PG.TRAIN.WEIGHT_DECAY,
-    # )
-
 
     if rank == 0:
         msg = "\n"
@@ -213,23 +215,44 @@ def main_windpark(
 
     torch.set_num_threads(cfg.GLOBAL.NUM_THREADS)
 
-    # Elias Setup
-    # milestones = [25, 50]
-    # lr_scheduler = torch.optim.lr_scheduler.MultiStepLR(
-    #     optimizer, milestones=milestones, gamma=0.5
-    # )
-
-    lr_scheduler = ReduceLROnPlateau(optimizer, mode="min", factor=0.5,
-                              patience=1, min_lr=1e-6, verbose=True)
+    lr_scheduler = ReduceLROnPlateau(
+        optimizer, mode="min", factor=0.5, patience=3, min_lr=1e-6, verbose=True
+    )
 
     start_epoch = args.start_epoch
-    # Elias Setup
-    # # # Manually step the scheduler to the correct epoch
-    # if start_epoch > 1:
-    #     for epoch in range(start_epoch - 1):
-    #         print(f"Step: {epoch}")
-    #         lr_scheduler.step(epoch)
-    
+
+    resumed = False
+
+    if cfg.POWER.USE_CHECKPOINT:
+        # TODO: check this again as https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html
+        # says one should load the scheduler first
+        checkpoint = torch.load(cfg.POWER.CHECKPOINT, map_location=device)
+        if isinstance(checkpoint, dict) and all(
+            k in checkpoint for k in ("optimizer", "lr_scheduler")
+        ):
+            try:
+                optimizer.load_state_dict(checkpoint["optimizer"])
+                resumed = True
+            except Exception as e:
+                if rank == 0:
+                    logger.warning(
+                        f"Optimizer state not loaded ({e.__class__.__name__}); "
+                        "likely different trainable params. Using fresh optimizer."
+                    )
+            # only try scheduler if optimizer loaded (keeps them in sync)
+            if resumed:
+                try:
+                    lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
+                except Exception as e:
+                    resumed = False
+                    if rank == 0:
+                        logger.warning(
+                            f"LR scheduler state not loaded ({e.__class__.__name__}); "
+                            "using fresh scheduler."
+                        )
+                if "epoch" in checkpoint:
+                    start_epoch = checkpoint["epoch"] + 1
+
     # Train the model
     model = train(
         model,
@@ -245,16 +268,16 @@ def main_windpark(
         device,
         use_windpark_mask=True,  # Enable wind park masking
     )
-    
+
     # Test the best model
     if rank == 0:
         logger.info("Training complete. Testing best model...")
         test_windpark(test_loader, logger, device, args)
-    
+
     # Cleanup
     if distributed:
         destroy_process_group()
-    
+
     if rank == 0:
         writer.close()
 
@@ -267,7 +290,7 @@ def test_windpark(
 ) -> None:
     """
     Test the model on wind park test data.
-    
+
     Parameters
     ----------
     model : nn.Module
@@ -293,7 +316,7 @@ def test_windpark(
         map_location=device,
         weights_only=False,
     ).to(device)
-    
+
     # Run testing with wind park masking - note the parameter order
     test(
         test_loader,
@@ -303,5 +326,5 @@ def test_windpark(
         logger,
         use_windpark_mask=True,
     )
-    
+
     logger.info("Wind park testing complete")

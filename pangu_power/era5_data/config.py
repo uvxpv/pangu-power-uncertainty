@@ -10,7 +10,10 @@ __C.ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 __C.GLOBAL = ConfigNamespace()
 
-for dirs in [__C.ROOT_DIR, "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power"]:
+for dirs in [
+    __C.ROOT_DIR,
+    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power",
+]:
     if os.path.exists(dirs):
         __C.GLOBAL.PATH = dirs
 assert __C.GLOBAL.PATH is not None
@@ -74,11 +77,11 @@ __C.PG.USE_LSM = True
 
 __C.PG.TRAIN = ConfigNamespace()
 __C.PG.TRAIN.EPOCHS = 50
-__C.PG.TRAIN.LR = 1e-5  # 5e-6  # 5e-4
-__C.PG.TRAIN.WEIGHT_DECAY = 3e-4  # 3e-6
+__C.PG.TRAIN.LR = 1e-4  # 5e-6  # 5e-4
+__C.PG.TRAIN.WEIGHT_DECAY = 1e-4  # 3e-6
 __C.PG.TRAIN.START_TIME = "20160101"
 __C.PG.TRAIN.END_TIME = "20161226"
-__C.PG.TRAIN.FREQUENCY = "24h"
+__C.PG.TRAIN.FREQUENCY = "6h"
 __C.PG.TRAIN.BATCH_SIZE = 1  # Per used GPU
 __C.PG.TRAIN.UPPER_WEIGHTS = [3.00, 0.60, 1.50, 0.77, 0.54]
 __C.PG.TRAIN.SURFACE_WEIGHTS = [1.50, 0.77, 0.66, 3.00]
@@ -87,21 +90,21 @@ __C.PG.TRAIN.USE_LSM = __C.PG.USE_LSM
 
 __C.PG.VAL = ConfigNamespace()
 __C.PG.VAL.START_TIME = "20170101"
-__C.PG.VAL.END_TIME = "20171226" # for some reason data at the end is missing for the pangu outputs
+__C.PG.VAL.END_TIME = "20171226"  # for some reason data at the end is missing for the pangu outputs, but one could reproduce them
 __C.PG.VAL.FREQUENCY = "48h"
 __C.PG.VAL.BATCH_SIZE = 1
 __C.PG.VAL.INTERVAL = 1
 __C.PG.VAL.USE_LSM = __C.PG.USE_LSM
 
 __C.PG.TEST = ConfigNamespace()
-__C.PG.TEST.START_TIME = "20180101"
-__C.PG.TEST.END_TIME = "20181226"
-__C.PG.TEST.FREQUENCY = "48h" 
+__C.PG.TEST.START_TIME = "20160101"
+__C.PG.TEST.END_TIME = "20181231"
+__C.PG.TEST.FREQUENCY = "24h"
 __C.PG.TEST.BATCH_SIZE = 1
 __C.PG.TEST.USE_LSM = __C.PG.USE_LSM
 
 # Shorten training for testing purposes
-__C.PG.TRAIN.EPOCHS = 50  
+__C.PG.TRAIN.EPOCHS = 50
 # __C.PG.TRAIN.END_TIME = "20160102"
 # __C.PG.VAL.END_TIME = "20170108"
 # __C.PG.TEST.END_TIME = "20180108"
@@ -123,10 +126,10 @@ __C.PG.BENCHMARK.PRETRAIN_24_torch = os.path.join(
 __C.POWER = ConfigNamespace()
 
 # Specifies if the model should be trained from scratch (pretrained pangu weights will be used) or if a checkpoint should be used.
-__C.POWER.USE_CHECKPOINT = True
+__C.POWER.USE_CHECKPOINT = False
 # If POWER.USE_CHECKPOINT == True: Select the checkpoint to start the training from. The model is loaded from the checkpoint.
 # use patchrecovery with upsample checkpoint, but train lora+patchrecovery from here on the real windparks from uk
-__C.POWER.CHECKPOINT =  "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/use_upsample_pretrain/models/best_model.pth"
+__C.POWER.CHECKPOINT = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/Lucca_Upsample_Patch/24/models/best_checkpoint.pth"
 # Specify the type of model to be initialized, must match the model type in the checkpoint
 # Can be:
 # - PanguPowerPatchRecovery: Replaces the patch recovery layer of pangu with a new convolution that aims to predict power
@@ -138,7 +141,7 @@ __C.POWER.MODEL_TYPE = "PanguPowerPatchRecovery"
 
 # ***** LORA *****
 # Contains hyperparameters for LORA. Works best with MODEL_TYPE="PanguPowerPatchRecovery".
-__C.POWER.LORA = False  # Whether to use LORA. If POWER.USE_CHECKPOINT == True, the checkpoint must have been trained with LORA, too. Only if we load a 
+__C.POWER.LORA = True  # Whether to use LORA. If POWER.USE_CHECKPOINT == True, the checkpoint must have been trained with LORA, too. Only if we load a
 
 __C.LORA = ConfigNamespace()
 __C.LORA.R = 1
@@ -220,25 +223,28 @@ __C.POWER_CURVE_OFFSHORE_kW = {
 }
 
 # IFS Dataset
-__C.IFS_PATH = "/lsdf/kit/imk-tro/projects/MOD/Gruppe_Grams/nk2448/2023_FourCastNet/Pangu"
-__C.IFS_UPPER_VARIABLES = ["Z","Q","T","U","V"]
-__C.IFS_SURFACE_VARIABLES = ['MSL', 'U10M', 'V10M', 'T2M']
+__C.IFS_PATH = (
+    "/lsdf/kit/imk-tro/projects/MOD/Gruppe_Grams/nk2448/2023_FourCastNet/Pangu"
+)
+__C.IFS_UPPER_VARIABLES = ["Z", "Q", "T", "U", "V"]
+__C.IFS_SURFACE_VARIABLES = ["MSL", "U10M", "V10M", "T2M"]
 
 # Real Windpark Data
 __C.REAL_WINDPARKS = ConfigNamespace()
-__C.REAL_WINDPARKS.EXCLUDE_WINDPARKS = ['DONG001', 'GYMOWL', 'STATKRA1', 'TKWFL']
-__C.REAL_WINDPARKS.DATA_PATH ='/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs/combined/windparks_generation_2021_2023_combined.zarr' # "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/doi_10_5061_dryad_w6m905qzk__v20250417/windparks_generation.zarr"
+__C.REAL_WINDPARKS.EXCLUDE_WINDPARKS = ["DONG001", "GYMOWL", "STATKRA1", "TKWFL"]
+__C.REAL_WINDPARKS.DATA_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs/combined/windparks_generation_2021_2023_combined.zarr"  # "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/doi_10_5061_dryad_w6m905qzk__v20250417/windparks_generation.zarr"
 __C.REAL_WINDPARKS.TRAIN = ConfigNamespace()
 __C.REAL_WINDPARKS.TRAIN.START_TIME = "20210101"
 __C.REAL_WINDPARKS.TRAIN.END_TIME = "20211231"
-__C.REAL_WINDPARKS.TRAIN.FREQUENCY = "24h" # can currently not be set below 24h, as we don't have the data for that
+# TODO: change times back to correct times, currently only for uncertainty methods
+__C.REAL_WINDPARKS.TRAIN.FREQUENCY = "6h"  # can currently not be set below 24h, as we don't have the data for that, only when using the old era5 path
 
 __C.REAL_WINDPARKS.VAL = ConfigNamespace()
 __C.REAL_WINDPARKS.VAL.START_TIME = "20230101"
-__C.REAL_WINDPARKS.VAL.END_TIME = "20230110"
+__C.REAL_WINDPARKS.VAL.END_TIME = "20231231"
 __C.REAL_WINDPARKS.VAL.FREQUENCY = "24h"
 
 __C.REAL_WINDPARKS.TEST = ConfigNamespace()
 __C.REAL_WINDPARKS.TEST.START_TIME = "20230101"
 __C.REAL_WINDPARKS.TEST.END_TIME = "20231231"
-__C.REAL_WINDPARKS.TEST.FREQUENCY = "48h"
+__C.REAL_WINDPARKS.TEST.FREQUENCY = "24h"
