@@ -274,26 +274,26 @@ if __name__ == "__main__":
     parser.add_argument(
         "--zarr_dir",
         type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/Lucca_Upsample_Patch_18_22_1761138917.zarr",
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/real_data/lora_ups_r16_from_ups/Lucca_Upsample_Patch_1760622018.zarr",
         help="Directory containing forecast zarr files",
     )
-    parser.add_argument("--train_start_year", type=int, default=2018)
-    parser.add_argument("--train_end_year", type=int, default=2021)
-    parser.add_argument("--test_start_year", type=int, default=2022)
-    parser.add_argument("--test_end_year", type=int, default=2022)
+    parser.add_argument("--train_start_year", type=int, default=2022)
+    parser.add_argument("--train_end_year", type=int, default=2022)
+    parser.add_argument("--test_start_year", type=int, default=2023)
+    parser.add_argument("--test_end_year", type=int, default=2023)
     parser.add_argument(
         "--q_steps", type=float, default=0.01, help="Quantile steps for EasyUQ"
     )
     parser.add_argument(
         "--output_dir",
         type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/easyuq/synth_data",
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/easyuq/real_data",
         help="Output directory",
     )
     parser.add_argument(
         "--use_windpark_indices",
         action="store_true",
-        default=False,
+        default=True,
         help="Use windpark indices instead of all valid LSM indices",
     )
 
@@ -393,11 +393,11 @@ if __name__ == "__main__":
 
     # write it out
     ds_uq.to_zarr(
-        os.path.join(args.output_dir, "easyuq_ups_synth_22.zarr"),
+        os.path.join(args.output_dir, "easyuq_ups_r16_real_22.zarr"),
         mode="w",
         consolidated=True,
     )
 
     print(
-        f"Saved EasyUQ results to {os.path.join(args.output_dir, 'easyuq_ups_synth_22.zarr')}"
+        f"Saved EasyUQ results to {os.path.join(args.output_dir, 'easyuq_ups_r16_real_22.zarr')}"
     )
