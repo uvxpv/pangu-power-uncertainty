@@ -6,6 +6,7 @@ import torch.utils.checkpoint as checkpoint
 import torch.nn.functional as F
 from timm.models.layers import DropPath, trunc_normal_
 from collections import OrderedDict
+from ..models import train_power
 
 from ..era5_data.config import cfg
 
@@ -600,7 +601,9 @@ class EarthAttention3D(nn.Module):
                 self.head_number,
                 self.window_size[0] * self.window_size[1] * self.window_size[2],
                 self.window_size[0] * self.window_size[1] * self.window_size[2],
-            ) + mask.unsqueeze(2).unsqueeze(0)  # 1x15x64x1x144x144
+            ) + mask.unsqueeze(2).unsqueeze(
+                0
+            )  # 1x15x64x1x144x144
             attention = attention.reshape(
                 nW,
                 self.type_of_windows,
@@ -1348,9 +1351,11 @@ class PatchRecoveryPowerLucca(nn.Module):
         output = output.reshape(
             output.shape[0], 1, 8, 724, 1440
         )  # [1, 1, 8, 724, 1440]
-        output = output.view(output.shape[1],output.shape[2],-1) # do the conv1d along the 8 pressure levels to let the model decide which to use
+        output = output.view(
+            output.shape[1], output.shape[2], -1
+        )  # do the conv1d along the 8 pressure levels to let the model decide which to use
         output = self.conv_2(output)  # [1, 1, 724, 1440]
-        output = output.reshape(output.shape[0],1,1,724,1440)
+        output = output.reshape(output.shape[0], 1, 1, 724, 1440)
 
         # Remove padding
         height_slice = slice(0, output.shape[-2] - 3)
@@ -1358,6 +1363,88 @@ class PatchRecoveryPowerLucca(nn.Module):
         output = output.view(output.shape[0], 1, 721, 1440)  # [1, 1, 721, 1440]
         output = clipped_relu(output)
         return output
+
+
+class PatchRecoveryPowerTest(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        """Patch recovery with mask-aware refinement."""
+        self.patch_size = (2, 4, 4)  # (Z, H, W) patching used by Pangu
+        self.dim = dim  # e.g. 384
+
+        # a tiny MLP over channels (more params than a single 1x1)
+        self.conv = nn.Conv1d(in_channels=dim, out_channels=64, kernel_size=1, stride=1)
+        self.act = nn.GELU()
+        self.proj = nn.Conv1d(
+            in_channels=64, out_channels=16, kernel_size=1, stride=1
+        )  # 16 = 4*4
+
+        # reduce the 8 vertical slices (Z) to 1 via per-pixel 1x1 over Z (done as Conv1d)
+        self.conv_2 = nn.Conv1d(in_channels=8, out_channels=1, kernel_size=1, stride=1)
+
+        # small spatial refiner that SEES the land–sea mask
+        # circular padding handles longitude wrap-around
+        self.refine = nn.Sequential(
+            nn.Conv2d(2, 32, kernel_size=3, padding=1, padding_mode="circular"),
+            nn.GELU(),
+            nn.Conv2d(32, 1, kernel_size=3, padding=1, padding_mode="circular"),
+        )
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.land_sea_mask = train_power.load_land_sea_mask(device=self.device).float()
+
+    def forward(self, x, Z, H, W):
+        """
+        Args:
+            x: either flattened tokens [B, 521280, dim] OR latent map [B, dim, Z, H, W]
+            Z,H,W: expected latent sizes (e.g., 8,181,360)
+            land_sea_mask: 0/1 mask at native resolution [B, 1, 721, 1440] or [B, 721, 1440]
+        Returns:
+            [B, 1, 721, 1440] capacity factor in [0,1]
+        """
+        B = x.shape[0]
+        land_sea_mask = self.land_sea_mask.to(x.device)
+
+        # Accept latent directly OR the original flattened sequence
+        if x.dim() == 5:  # [B, dim, Z, H, W]
+            x_latent = x
+        else:  # [B, 521280, dim] -> [B, dim, Z, H, W]
+            x = torch.permute(x, (0, 2, 1))  # [B, dim, 521280]
+            x_latent = x.view(B, self.dim, Z, H, W)  # [B, dim, Z, H, W]
+
+        # Flatten to [B, dim, Z*H*W] and add capacity via a tiny MLP over channels
+        out = x_latent.view(B, self.dim, -1)  # [B, dim, 521280]
+        out = self.conv(out)  # [B, 64, 521280]
+        out = self.act(out)
+        out = self.proj(out)  # [B, 16, 521280]
+
+        # Recover to native grid via the inverse patching (use the 16 = 4*4 as patch pixels)
+        out = out.reshape(
+            B, 1, 1, self.patch_size[1], self.patch_size[2], Z, H, W
+        )  # [B, 1, 1, 4, 4, Z, H, W]
+        out = torch.permute(out, (0, 1, 5, 2, 6, 3, 7, 4))  # [B, 1, Z, 1, H, 4, W, 4]
+        out = out.reshape(B, 1, Z, 724, 1440)  # [B, 1, Z, 724, 1440]
+
+        # Reduce Z (8 -> 1) with a per-pixel 1x1 over Z implemented as Conv1d
+        out = out.squeeze(1)  # [B, Z, 724, 1440]
+        out = out.view(B, Z, -1)  # [B, Z, 724*1440]
+        out = self.conv_2(out)  # [B, 1, 724*1440]
+        out = out.view(B, 1, 724, 1440)  # [B, 1, 724, 1440]
+
+        # Prepare land–sea mask and feed it to the refiner (mask gives boundary context)
+        if land_sea_mask.dim() == 3:  # [B, 721, 1440] -> [B,1,721,1440]
+            land_sea_mask = land_sea_mask.unsqueeze(1).to(out.device)
+
+        # Pad mask height to 724 to match pre-crop tensor, then concatenate
+        pad_h = 724 - land_sea_mask.shape[-2]
+        if pad_h > 0:
+            land_sea_mask = F.pad(land_sea_mask, (0, 0, 0, pad_h))
+        refine_in = torch.cat([out, land_sea_mask], dim=1)  # [B, 2, 724, 1440]
+        out = self.refine(refine_in)  # [B, 1, 724, 1440]
+
+        # Remove vertical padding (match original cropping) and squash to [0,1]
+        out = out[:, :, : out.shape[-2] - 3, :]  # [B, 1, 721, 1440]
+        out = clipped_relu(out)
+        return out
 
 
 def main():

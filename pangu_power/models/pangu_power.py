@@ -6,6 +6,7 @@ import torch
 from ..models.layers import (
     PatchRecoveryPowerAllWithClippedReLU,
     PatchRecoveryPowerLucca,
+    PatchRecoveryPowerTest,
     PowerConv,
 )
 from ..models.pangu_model import PanguModel
@@ -37,6 +38,7 @@ class PanguPowerPatchRecovery(PanguModel):
         # Replace the output layer with new PatchRecovery
         # self._output_power_layer = PatchRecoveryPowerAllWithClippedReLU(dims[-2]) # TODO: change back to Elias's layer
         self._output_power_layer = PatchRecoveryPowerLucca(dims[-2])
+        # self._output_power_layer = PatchRecoveryPowerTest(dims[-2])
 
     def forward(
         self,

@@ -3,7 +3,9 @@ import sys
 from argparse import Namespace
 from typing import List
 import torch
+from torch.optim import AdamW
 from torch.optim.adam import Adam
+from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.data.distributed import DistributedSampler
 from torch.distributed import init_process_group, destroy_process_group, get_world_size
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -31,7 +33,9 @@ Finetune pangu_power on the energy dataset
 """
 
 
-def _setup_lora(model: torch.nn.Module, modules_to_save: List[str], is_checkpoint: bool = False) -> torch.nn.Module:
+def _setup_lora(
+    model: torch.nn.Module, modules_to_save: List[str], is_checkpoint: bool = False
+) -> torch.nn.Module:
     """Sets up LoRA for the model
 
     Parameters
@@ -57,7 +61,6 @@ def _setup_lora(model: torch.nn.Module, modules_to_save: List[str], is_checkpoin
                 # if "upsample" in n or "downsample" in n:
                 #     print(f"Adding {n} to target modules")
                 target_modules.append(n)
-
 
     if not is_checkpoint:
         config = LoraConfig(
@@ -145,7 +148,7 @@ def load_model(device: torch.device) -> torch.nn.Module:
 
         if isinstance(checkpoint, dict):
             state_dict = checkpoint["model"]
-        else: 
+        else:
             state_dict = checkpoint.state_dict()
 
         # Detect LoRA weights
@@ -159,7 +162,9 @@ def load_model(device: torch.device) -> torch.nn.Module:
                 model = _setup_lora(model, req_grad_layers, is_checkpoint=True)
 
             incompatible = model.load_state_dict(state_dict, strict=False)
-            if getattr(incompatible, "missing_keys", None) or getattr(incompatible, "unexpected_keys", None):
+            if getattr(incompatible, "missing_keys", None) or getattr(
+                incompatible, "unexpected_keys", None
+            ):
                 print("[load_model] Incompatible keys when loading:")
                 print("  missing:", getattr(incompatible, "missing_keys", []))
                 print("  unexpected:", getattr(incompatible, "unexpected_keys", []))
@@ -171,7 +176,9 @@ def load_model(device: torch.device) -> torch.nn.Module:
                     model = model.merge_and_unload()
                 except AttributeError:
                     # Older peft versions – fallback: require peft>=0.6 for merge_and_unload
-                    raise RuntimeError("PEFT merge_and_unload() not available; please upgrade PEFT.")
+                    raise RuntimeError(
+                        "PEFT merge_and_unload() not available; please upgrade PEFT."
+                    )
 
             if not cfg.POWER.LORA:
 
@@ -198,9 +205,10 @@ def load_model(device: torch.device) -> torch.nn.Module:
 
     return model
 
+
 def _debug_print_trainables(model):
     n_all = n_train = 0
-    for n,p in model.named_parameters():
+    for n, p in model.named_parameters():
         n_all += p.numel()
         if p.requires_grad:
             print("TRAINABLE:", n, tuple(p.shape))
@@ -222,16 +230,19 @@ def ddp_setup():
     master_addr = os.environ.get("MASTER_ADDR", "unknown")
     master_port = os.environ.get("MASTER_PORT", "unknown")
 
-    print(f"[Rank {rank}] Local Rank: {local_rank}, Master: {master_addr}:{master_port}, World Size: {world_size}")
+    print(
+        f"[Rank {rank}] Local Rank: {local_rank}, Master: {master_addr}:{master_port}, World Size: {world_size}"
+    )
 
     if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is not available. This script requires at least one GPU.")
+        raise RuntimeError(
+            "CUDA is not available. This script requires at least one GPU."
+        )
 
     if local_rank >= torch.cuda.device_count():
         raise RuntimeError(
             f"Local rank {local_rank} is invalid. Available GPUs: {torch.cuda.device_count()}"
         )
-
 
     torch.cuda.set_device(local_rank)
     init_process_group("nccl", rank=rank, world_size=world_size, init_method="env://")
@@ -362,9 +373,8 @@ def setup_logger(type_net: str, horizon: int, output_path: str) -> logging.Logge
     logger = logging.getLogger(logger_name)
     return logger
 
-def main(
-    rank: int, args: argparse.Namespace, local_rank: str
-) -> None:
+
+def main(rank: int, args: argparse.Namespace, local_rank: str) -> None:
     """Main function to set up and run the fine-tuning process for the energy dataset.
 
     Parameters
@@ -380,7 +390,7 @@ def main(
     -------
     None
     """
-    
+
     output_path = os.path.join(cfg.PG_OUT_PATH, args.type_net, str(cfg.PG.HORIZON))
 
     if rank == 0:
@@ -394,7 +404,6 @@ def main(
 
     device = torch.device(f"cuda:{local_rank}")
     torch.cuda.set_device(device)
-
 
     train_dataloader = create_dataloader(
         cfg.PG.TRAIN.START_TIME,
@@ -419,7 +428,7 @@ def main(
     model = load_model(device)
     if args.dist:
         model = DDP(model, device_ids=[local_rank])
-        
+
     # If static graph is not set, LoRA returns errors.
     if cfg.POWER.LORA:
         model._set_static_graph()
@@ -447,17 +456,21 @@ def main(
     resumed = False
 
     if cfg.POWER.USE_CHECKPOINT:
-        # TODO: check this again as https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html 
+        # TODO: check this again as https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html
         # says one should load the scheduler first
         checkpoint = torch.load(cfg.POWER.CHECKPOINT, map_location=device)
-        if isinstance(checkpoint, dict) and all(k in checkpoint for k in ("optimizer", "lr_scheduler")):
+        if isinstance(checkpoint, dict) and all(
+            k in checkpoint for k in ("optimizer", "lr_scheduler")
+        ):
             try:
                 optimizer.load_state_dict(checkpoint["optimizer"])
                 resumed = True
             except Exception as e:
                 if rank == 0:
-                    logger.warning(f"Optimizer state not loaded ({e.__class__.__name__}); "
-                                "likely different trainable params. Using fresh optimizer.")
+                    logger.warning(
+                        f"Optimizer state not loaded ({e.__class__.__name__}); "
+                        "likely different trainable params. Using fresh optimizer."
+                    )
             # only try scheduler if optimizer loaded (keeps them in sync)
             if resumed:
                 try:
@@ -465,32 +478,34 @@ def main(
                 except Exception as e:
                     resumed = False
                     if rank == 0:
-                        logger.warning(f"LR scheduler state not loaded ({e.__class__.__name__}); "
-                                    "using fresh scheduler.")
+                        logger.warning(
+                            f"LR scheduler state not loaded ({e.__class__.__name__}); "
+                            "using fresh scheduler."
+                        )
                 if "epoch" in checkpoint:
                     start_epoch = checkpoint["epoch"] + 1
 
     # Align LR schedule if we did NOT resume scheduler state.
-    # Keep user-provided start_epoch as-is 
+    # Keep user-provided start_epoch as-is
     if not resumed and start_epoch > 1:
         for ep in range(start_epoch - 1):
             lr_scheduler.step(ep)
 
     try:
         model = train(
-        model,
-        train_loader=train_dataloader,
-        val_loader=val_dataloader,
-        optimizer=optimizer,
-        lr_scheduler=lr_scheduler,
-        res_path=output_path,
-        writer=writer,
-        logger=logger,
-        start_epoch=start_epoch,
-        rank=rank,
-        device=device,
-    )
-    finally: 
+            model,
+            train_loader=train_dataloader,
+            val_loader=val_dataloader,
+            optimizer=optimizer,
+            lr_scheduler=lr_scheduler,
+            res_path=output_path,
+            writer=writer,
+            logger=logger,
+            start_epoch=start_epoch,
+            rank=rank,
+            device=device,
+        )
+    finally:
         destroy_process_group()
 
 
@@ -520,7 +535,6 @@ def test_best_model(args: argparse.Namespace, local_rank: str) -> None:
         weights_only=False,
     ).to(device)
 
-
     test_dataloader = create_dataloader(
         cfg.PG.TEST.START_TIME,
         cfg.PG.TEST.END_TIME,
@@ -538,7 +552,6 @@ def test_best_model(args: argparse.Namespace, local_rank: str) -> None:
         logger=logger,
         use_windpark_mask=False,
     )
-
 
 
 def test_baselines(args: Namespace, local_rank: str, baseline_type: str) -> None:
@@ -573,7 +586,9 @@ def test_baselines(args: Namespace, local_rank: str, baseline_type: str) -> None
 
     pangu_model = PanguModel(device=device).to(device)
 
-    checkpoint = torch.load(cfg.PG.BENCHMARK.PRETRAIN_24_torch, weights_only=False, map_location=device)
+    checkpoint = torch.load(
+        cfg.PG.BENCHMARK.PRETRAIN_24_torch, weights_only=False, map_location=device
+    )
     pangu_model.load_state_dict(checkpoint["model"])
 
     if args.dist:
