@@ -104,7 +104,7 @@ def run_easyuq_gridwise(
     lat_idx: int,
     lon_idx: int,
     q_steps: float = 0.001,
-    quantiles: list[float] = [0.01, 0.1, 0.25, 0.75, 0.9, 0.99],
+    quantiles: list[float] = [0.005, 0.05, 0.25, 0.75, 0.95, 0.995],
 ) -> tuple:
     """
     Run EasyUQ on all grid points where the land-sea mask (LSM) is 1.
@@ -142,7 +142,7 @@ def run_easyuq_gridwise(
         q_pred = pred.qpred(quantiles=quantiles)  # shape: (n_test_times, n_quantiles)
         pit_vals = pred.pit(y_test)
         print(
-            f"Successfully ran EasyUQ on grid point ({lat_idx}, {lon_idx}), {count} / {number_of_grid_points/8} grid points processed"
+            f"Successfully ran EasyUQ on grid point ({lat_idx}, {lon_idx}), {count} / {number_of_grid_points/10} grid points processed"
         )
         return (
             exp.astype(np.float32),
@@ -320,7 +320,14 @@ if __name__ == "__main__":
     )
     test_steps = len(time_test)
     results = np.zeros((3, test_steps, 721, 1440), dtype=np.float32)
-    quantiles = [0.01, 0.1, 0.25, 0.75, 0.9, 0.99]
+    quantiles = [
+        0.005,
+        0.05,
+        0.25,
+        0.75,
+        0.95,
+        0.995,
+    ]  # to later calc PI_90 = q_95 - q_05 and PI_50 = q_75 - q_25...
     # Separate array for quantiles: (test_steps, lat, lon, n_quantiles)
     quantile_results = np.zeros(
         (test_steps, 721, 1440, len(quantiles)), dtype=np.float32
@@ -342,7 +349,7 @@ if __name__ == "__main__":
     n_proc = int(len(os.sched_getaffinity(0)))
     print(f"Running EasyUQ on {n_proc} processes")
 
-    batches = np.array_split(grid_indices, 8)
+    batches = np.array_split(grid_indices, 10)
     print(f"Running EasyUQ on {len(batches)} batches")
     jobs = [
         (
@@ -393,11 +400,11 @@ if __name__ == "__main__":
 
     # write it out
     ds_uq.to_zarr(
-        os.path.join(args.output_dir, "easyuq_ups_r16_real_22.zarr"),
+        os.path.join(args.output_dir, "easyuq_ups_r16_from_ups.zarr"),
         mode="w",
         consolidated=True,
     )
 
     print(
-        f"Saved EasyUQ results to {os.path.join(args.output_dir, 'easyuq_ups_r16_real_22.zarr')}"
+        f"Saved EasyUQ results to {os.path.join(args.output_dir, 'easyuq_ups_r16_from_ups.zarr')}"
     )
