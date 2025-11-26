@@ -1320,7 +1320,7 @@ class PatchRecoveryPowerLucca(nn.Module):
         """Adaption of the original forward pass of the PatchRecovery (PatchRecovery_pretrain).
         See the original forward pass for more details.
         - Adaption of the PatchRecoveryPowerAll, but this time really using all pressure-levels, via an additional conv1d layer.
-        - in the implementation before, 7 out of 8 height levels from the 3d Attention cube were discarded
+        - in the implementation before, 7 out of 8 height levels from the 3d latent cube were discarded
           leading to a loss of 7/8 of the Z dimension (only [1, 521280 * 1 / 8, 384] make it to the loss function)
         """
         # The inverse operation of the patch embedding operation, patch_size = (2, 4, 4) as in the original paper

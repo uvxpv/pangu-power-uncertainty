@@ -1,3 +1,12 @@
+"""
+Dataset class for loading IFS (ECMWF) ensemble forecast data with power generation targets.
+
+This dataset loads IFS ensemble forecast files (pressure-level and surface variables)
+and aligns them with power generation data for probabilistic forecasting tasks.
+It handles ensemble members, temporal alignment, and spatial reindexing.
+"""
+
+from typing import Tuple
 from torch.utils.data import Dataset
 import xarray as xr
 import numpy as np
@@ -5,20 +14,85 @@ import torch
 import glob, os
 import pandas as pd
 
+
 class IFS_Dataset(Dataset):
-    def __init__(self,
-                 ifs_path: str,
-                 upper_vars: list[str],
-                 surface_vars: list[str],
-                 filepath_power: str,
-                 horizon: int,
-                 device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu"),
-                 ensemble_size: int = 50) -> None:
+    """
+    PyTorch Dataset for IFS ensemble weather forecasts with power generation data.
+
+    This dataset loads IFS (ECMWF) ensemble forecast files containing multiple ensemble
+    members and aligns them with power generation data. Each sample corresponds to one
+    forecast day and includes all ensemble input members and the target power generation for that day.
+
+    The dataset assumes pressure levels are in descending order (surface to top).
+    Files are expected to be named with patterns: `fc_pf_*_pl.nc` (pressure-level)
+    and `fc_pf_*_sfc.nc` (surface).
+    """
+
+    def __init__(
+        self,
+        ifs_path: str,
+        upper_vars: list[str],
+        surface_vars: list[str],
+        filepath_power: str,
+        horizon: int,
+        device: torch.device = torch.device(
+            "cuda" if torch.cuda.is_available() else "cpu"
+        ),
+        ensemble_size: int = 50,
+    ) -> None:
+        """
+        Initialize the IFS_Dataset.
+
+        Loads file paths for IFS forecast files, extracts coordinate information,
+        and loads power generation data. Each file corresponds to one forecast day
+        containing multiple ensemble members.
+
+        Parameters
+        ----------
+        ifs_path : str
+            Directory path containing IFS forecast NetCDF files.
+            Expected files: `fc_pf_*_pl.nc` (pressure-level) and `fc_pf_*_sfc.nc` (surface).
+        upper_vars : list[str]
+            List of upper-level variable names to extract from pressure-level files
+            (e.g., ['z', 'q', 't', 'u', 'v']).
+        surface_vars : list[str]
+            List of surface variable names to extract from surface files
+            (e.g., ['msl', 'u10', 'v10', 't2m']).
+        filepath_power : str
+            Path to power generation zarr dataset file.
+        horizon : int
+            Forecast horizon in hours. Determines the time difference between input
+            and target power generation.
+        device : torch.device, optional
+            Device for tensor operations. Defaults to CUDA if available, else CPU.
+        ensemble_size : int, optional
+            Number of ensemble members per forecast file. Default is 50. 50 is the maximum number of ensemble members available.
+
+        Notes
+        -----
+        The dataset assumes that pressure-level and surface files are paired
+        (same number of files) and that each file contains data for one forecast day
+        with multiple ensemble members. Power data longitude is adjusted to [0, 360)
+        range for compatibility with IFS coordinates.
+        """
+
+    def __init__(
+        self,
+        ifs_path: str,
+        upper_vars: list[str],
+        surface_vars: list[str],
+        filepath_power: str,
+        horizon: int,
+        device: torch.device = torch.device(
+            "cuda" if torch.cuda.is_available() else "cpu"
+        ),
+        ensemble_size: int = 50,
+    ) -> None:
         # load all files
-        self.pl_files  = sorted(glob.glob(os.path.join(ifs_path,  "fc_pf_*_pl.nc")))
+        self.pl_files = sorted(glob.glob(os.path.join(ifs_path, "fc_pf_*_pl.nc")))
         self.sfc_files = sorted(glob.glob(os.path.join(ifs_path, "fc_pf_*_sfc.nc")))
         assert len(self.pl_files) == len(self.sfc_files), "PL/SFC not equal length!"
-        self.upper_vars   = upper_vars
+        self.upper_vars = upper_vars
         self.sfc_dataset = xr.open_dataset(self.sfc_files[0])
         self.pl_dataset = xr.open_dataset(self.pl_files[0])
         self.lat = self.sfc_dataset["lat"].values
@@ -29,50 +103,82 @@ class IFS_Dataset(Dataset):
         self.power = self._load_power_data(filepath_power)
         self.E = ensemble_size
 
+    def __len__(self) -> int:
+        """
+        Return the number of samples (forecast days) in the dataset.
 
-
-    def __len__(self):
-        # total samples = days * members
+        Returns
+        -------
+        int
+            Number of forecast day files. Each file contains `ensemble_size` members.
+        """
         return len(self.pl_files)
-    
-    def __getitem__(self, idx):
-        # ! is based on assumption that the pressure levels are in descending order, otherwise need to reverse the order, like in EnergyDataset
-        # The files only exists for 2022 for which we have power data as well.
+
+    def __getitem__(self, idx: int) -> Tuple:
         """
-        For a given index idx, the function returns the data stored in the idx-th day file 
-        in the format given above in the __init__ function.
-        Which includes 50 ensemble members from the IFS (ECWMF). 
-        Returns:
-            upper_np: [E,n_vars,plev,lat,lon]
-            surface_np: [E,n_surf,lat,lon]
-            input_power: [1,lat,lon]
-            target_power: [1,lat,lon]
-            upper_np_copy: [E,n_vars,plev,lat,lon]
-            surface_np_copy: [E,n_surf,lat,lon]
-            (start_time_str, end_time_str): (str, str)
+        Retrieve a single forecast day sample with all ensemble members.
+
+        Loads the idx-th forecast day file and returns weather forecasts and power
+        generation data for both input and target times (separated by `horizon` hours).
+
+        Parameters
+        ----------
+        idx : int
+            Index of the forecast day file to load (0-based).
+
+        Returns
+        -------
+        Tuple containing 7 elements:
+            upper_np : np.ndarray
+                Upper-level weather forecasts for all ensemble members at input time,
+                shape (E, n_vars, plev, lat, lon) where E=ensemble_size, n_vars=len(upper_vars),
+                plev=13 pressure levels.
+            surface_np : np.ndarray
+                Surface weather forecasts for all ensemble members at input time,
+                shape (E, n_surf, lat, lon) where n_surf=len(surface_vars).
+            input_power : np.ndarray
+                Power generation capacity factors at input time, shape (1, lat, lon).
+                Values are reindexed to match IFS grid and missing values filled with 0.
+            target_power : np.ndarray
+                Power generation capacity factors at target time (input_time + horizon),
+                shape (1, lat, lon).
+            upper_np_copy : np.ndarray
+                Copy of upper_np, shape (E, n_vars, plev, lat, lon).
+                Provided for potential in-place modifications without affecting original.
+            surface_np_copy : np.ndarray
+                Copy of surface_np, shape (E, n_surf, lat, lon).
+            periods : Tuple[str, str]
+                (start_time_str, end_time_str) formatted as "YYYYMMDDHH" strings.
+
+        Notes
+        -----
+        Assumes pressure levels are in descending order (surface to top). If ascending,
+        reverse the order similar to EnergyDataset. Files currently exist only for 2022
+        which matches available power data coverage.
         """
-        # day_idx    = idx // self.E
-        # open files (only metadata – lazy)
-        upper_dataset  = xr.open_dataset(self.pl_files[idx])
+        # Open forecast files for the specified day (lazy loading - metadata only)
+        upper_dataset = xr.open_dataset(self.pl_files[idx])
         surface_dataset = xr.open_dataset(self.sfc_files[idx])
 
-        # read time coordinates
-        # ds_pl.time contains 50 equal entries – we take the first one
-        start_time = upper_dataset.time.values[0]  
-        start_time = pd.to_datetime(start_time)    # e.g. Timestamp("2022-01-01T00:00:00")
+        # Extract time coordinates (time dimension contains E equal entries - use first)
+        start_time = upper_dataset.time.values[0]
+        start_time = pd.to_datetime(start_time)
         end_time = start_time + pd.Timedelta(hours=self.horizon)
         start_time_str = start_time.strftime("%Y%m%d%H")
         end_time_str = end_time.strftime("%Y%m%d%H")
 
-        # Instead: for each var in upper_vars, get shape (member, plev,lat,lon)
-        upper_arrs = [ upper_dataset[var].values  for var in self.upper_vars ]
-        upper_np = np.stack(upper_arrs, axis=1) # → (member, n_vars,plev,lat,lon), n_vars=5, plev=13
+        # Extract upper-level variables: each has shape (member, plev, lat, lon)
+        upper_arrs = [upper_dataset[var].values for var in self.upper_vars]
+        # Stack along variable dimension: (member, n_vars, plev, lat, lon)
+        upper_np = np.stack(upper_arrs, axis=1)
 
-        # analog surface: ds_sfc.time is ensemble‐axis
-        surface_arrs = [ surface_dataset[var].values for var in self.surface_vars ]
-        surface_np   = np.stack(surface_arrs, axis=1)  # → (n_surf,lat,lon)
+        # Extract surface variables: each has shape (member, lat, lon)
+        surface_arrs = [surface_dataset[var].values for var in self.surface_vars]
+        # Stack along variable dimension: (member, n_surf, lat, lon)
+        surface_np = np.stack(surface_arrs, axis=1)
 
-        # Get power datasets (target) and force the target dataset to have the same longitudes and latitudes as the input dataset
+        # Get power generation data and reindex to match IFS grid coordinates
+        # Reindexing ensures spatial alignment between power data and IFS forecasts
         input_dataset_power = self.power.sel(time=start_time)
         input_dataset_power = input_dataset_power.reindex(
             longitude=surface_dataset["lon"].values,
@@ -89,86 +195,41 @@ class IFS_Dataset(Dataset):
         )
         target_dataset_power = target_dataset_power.fillna(0)
 
-
         input_power = self._xr_power_to_numpy(input_dataset_power)
         target_power = self._xr_power_to_numpy(target_dataset_power)
 
-        upper_np_copy  = upper_np.copy()
-        surface_np_copy  = surface_np.copy()
+        upper_np_copy = upper_np.copy()
+        surface_np_copy = surface_np.copy()
         return (
-            upper_np,    # [n_vars,plev,lat,lon]
-            surface_np,    # [n_surf,lat,lon]
-            input_power,   # [1,lat,lon]
+            upper_np,  # [E, n_vars,plev,lat,lon]
+            surface_np,  # [E, n_surf,lat,lon]
+            input_power,  # [1,lat,lon]
             target_power,  # [1,lat,lon]
-            upper_np_copy,   # [n_vars,plev,lat,lon]
-            surface_np_copy,   # [n_surf,lat,lon]
-            (start_time_str, end_time_str) 
+            upper_np_copy,  # [E, n_vars,plev,lat,lon]
+            surface_np_copy,  # [E, n_surf,lat,lon]
+            (start_time_str, end_time_str),
         )
-    # commented out for now, but uses the _xr_power_to_numpy function
-    # def __getitem__(self, idx):
-    #     # treat idx as the day‐index only:
-    #     day_idx = idx
-
-    #     # 1) open PL + SFC files for that day (lazy)
-    #     upper_ds   = xr.open_dataset(self.pl_files[day_idx])
-    #     surface_ds = xr.open_dataset(self.sfc_files[day_idx])
-
-    #     # 2) read start/end times
-    #     t0 = pd.to_datetime(upper_ds.time.values[0])
-    #     t1 = t0 + pd.Timedelta(hours=self.horizon)
-    #     t0_str = t0.strftime("%Y%m%d%H")
-    #     t1_str = t1.strftime("%Y%m%d%H")
-
-    #     # 3) pull in ALL ensemble members at once:
-    #     #    for each var we get shape (ensemble=E, plev, lat, lon)
-    #     #    stacking over axis=1 gives (E, n_up_vars, plev, lat, lon)
-    #     up_list = [upper_ds[var].values for var in self.upper_vars]
-    #     upper_np = np.stack(up_list, axis=1)  # → (E, n_up_vars, plev, lat, lon)
-
-    #     sf_list  = [surface_ds[var].values for var in self.surface_vars]
-    #     surface_np = np.stack(sf_list, axis=1)  # → (E, n_surf_vars, lat, lon)
-
-    #     # 4) power in/out (no ensemble dim)
-    #     pw0 = self.power.sel(time=t0).reindex(
-    #             longitude=surface_ds["lon"],
-    #             latitude =surface_ds["lat"],
-    #             method=None
-    #         ).fillna(0).values.astype(np.float32)[None]  # (1, lat, lon)
-    #     pw1 = self.power.sel(time=t1).reindex(
-    #             longitude=surface_ds["lon"],
-    #             latitude =surface_ds["lat"],
-    #             method=None
-    #         ).fillna(0).values.astype(np.float32)[None]
-
-    #     # 5) convert to torch (or return numpy if you prefer)
-    #     upper_t   = torch.from_numpy(upper_np).float().to(self.device)
-    #     surface_t = torch.from_numpy(surface_np).float().to(self.device)
-    #     input_pw  = torch.from_numpy(pw0).float().to(self.device)
-    #     target_pw = torch.from_numpy(pw1).float().to(self.device)
-
-    #     # make copies for the LoRA‐scripts’ expected return
-    #     upper_copy   = upper_t.clone()
-    #     surface_copy = surface_t.clone()
-
-    #     return (
-    #         upper_t,      # (E, n_up_vars, plev, lat, lon)
-    #         surface_t,    # (E, n_surf_vars, lat, lon)
-    #         input_pw,     # (1, lat, lon)
-    #         target_pw,    # (1, lat, lon)
-    #         upper_copy,   # dummy, same shape as upper_t
-    #         surface_copy, # dummy, same shape as surface_t
-    #         (t0_str, t1_str)
-    #     )
 
     @staticmethod
-    def _xr_power_to_numpy(dataset):
+    def _xr_power_to_numpy(dataset: xr.Dataset) -> np.ndarray:
         """
-        Input
-            xr.Dataset power
-        Return
-            numpy array power
-        """
+        Convert power generation xarray dataset to numpy array format.
 
+        Extracts the wind power capacity factor variable ("wofcfr") and reshapes
+        it to match the expected model input format with a channel dimension.
+
+        Parameters
+        ----------
+        dataset : xr.Dataset
+            Power dataset containing "wofcfr" variable with shape (lat, lon).
+
+        Returns
+        -------
+        np.ndarray
+            Power capacity factors as numpy array with shape (1, 721, 1440).
+            Data type is float32. The first dimension represents the channel/variable
+            dimension for consistency with model input format.
+        """
         power = dataset["wofcfr"].values.astype(np.float32)
         power = power[np.newaxis, ...]
         assert power.shape == (1, 721, 1440)
@@ -178,20 +239,31 @@ class IFS_Dataset(Dataset):
     @staticmethod
     def _load_power_data(filepath: str) -> xr.Dataset:
         """
-        Load power data from a Zarr dataset file.
+        Load and preprocess power generation data from a Zarr dataset.
 
-        This function reads a dataset from the specified file path using the Zarr engine,
-        adjusts the longitude values to be within the range [0, 360), and sorts the dataset
-        by longitude, since the range of longitudes is -22 to 45.5 degrees, which makes it impossible to merge
-        with era5 data.
+        Reads the power dataset and adjusts longitude coordinates from [-180, 180]
+        or partial ranges (e.g., -22 to 45.5) to the [0, 360) range used by IFS
+        and ERA5 data. The dataset is then sorted by longitude for consistent indexing.
 
-        Args:
-            filepath (str): The path to the Zarr dataset file.
+        Parameters
+        ----------
+        filepath : str
+            Path to the power generation zarr dataset file.
 
-        Returns:
-            xr.Dataset: The loaded and processed power dataset.
+        Returns
+        -------
+        xr.Dataset
+            Loaded power dataset with longitude coordinates adjusted to [0, 360) range
+            and sorted by longitude. Contains "wofcfr" variable with capacity factors.
+
+        Notes
+        -----
+        The longitude adjustment is necessary because power data may use different
+        coordinate conventions than IFS/ERA5 data, making direct merging impossible
+        without this transformation.
         """
         power = xr.open_dataset(filepath, engine="zarr")
+        # Convert longitude to [0, 360) range using modulo operation
         power["longitude"] = power["longitude"] % 360
         power = power.sortby("longitude")
         return power

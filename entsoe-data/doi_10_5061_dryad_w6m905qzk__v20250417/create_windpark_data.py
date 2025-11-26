@@ -15,6 +15,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Dict, List, Tuple, TYPE_CHECKING
+
 if TYPE_CHECKING:
     import xarray as xr
 
@@ -33,7 +34,9 @@ def _read_ids(ids_path: Path) -> List[Tuple[str, str]]:
     result: List[Tuple[str, str]] = []
     for plant_name, meta in ids_obj.items():
         if "leadPartyId" not in meta or not meta["leadPartyId"]:
-            raise ValueError(f"Missing leadPartyId for plant '{plant_name}' in {ids_path}")
+            raise ValueError(
+                f"Missing leadPartyId for plant '{plant_name}' in {ids_path}"
+            )
         result.append((plant_name, meta["leadPartyId"]))
     return result
 
@@ -57,7 +60,9 @@ def _read_generation_series(csv_path: Path) -> pd.Series:
 
     Returns a pandas Series indexed by UTC timestamps, values are MW (MWh * 2).
     """
-    df = pd.read_csv(csv_path, header=None, names=["time", "energy_MWh"], dtype={1: "float64"})
+    df = pd.read_csv(
+        csv_path, header=None, names=["time", "energy_MWh"], dtype={1: "float64"}
+    )
 
     # Parse datetimes robustly, ensure UTC-aware
     time_parsed = pd.to_datetime(df["time"], utc=True, errors="coerce")
@@ -104,13 +109,9 @@ def _build_dataset(
         if plant_name not in locations:
             missing_loc.append(plant_name)
     if missing_csv:
-        raise FileNotFoundError(
-            "Missing CSV files: " + ", ".join(missing_csv)
-        )
+        raise FileNotFoundError("Missing CSV files: " + ", ".join(missing_csv))
     if missing_loc:
-        raise ValueError(
-            "Missing locations for plants: " + ", ".join(missing_loc)
-        )
+        raise ValueError("Missing locations for plants: " + ", ".join(missing_loc))
 
     # Read all generation series and collect metadata arrays
     series_list: List[pd.Series] = []
@@ -122,7 +123,9 @@ def _build_dataset(
 
     for idx, (plant_name, resource_mrid) in enumerate(plants_and_mrids, start=1):
         csv_path = data_dir / f"{plant_name}.csv"
-        logger.info("[%d/%d] Reading CSV for %s", idx, len(plants_and_mrids), plant_name)
+        logger.info(
+            "[%d/%d] Reading CSV for %s", idx, len(plants_and_mrids), plant_name
+        )
         series = _read_generation_series(csv_path)
         series_list.append(series)
 
@@ -144,15 +147,20 @@ def _build_dataset(
     logger.info("Unioned timeline length: %d", union_index.shape[0])
 
     # Convert timestamps to minutes since anchor
+    print("anchor", anchor)
     if anchor.tzinfo is None:
         # Assume anchor is UTC if naive
         anchor = anchor.tz_localize("UTC")
+        print("case 1")
     else:
         anchor = anchor.tz_convert("UTC")
+        print("case 2")
 
     # Compute minutes since anchor as int64
-    minutes_since_anchor = ((union_index - anchor) // pd.Timedelta(minutes=1)).astype("int64")
-
+    minutes_since_anchor = ((union_index - anchor) // pd.Timedelta(minutes=1)).astype(
+        "int64"
+    )
+    print("minutes_since_anchor", minutes_since_anchor)
     # Build 2D array [time, resource]
     num_times = union_index.shape[0]
     num_resources = len(series_list)
@@ -170,7 +178,7 @@ def _build_dataset(
     cap_arr = np.array(capacities, dtype="float64")
 
     time_arr = minutes_since_anchor.to_numpy(dtype="int64")
-
+    print("time_arr", time_arr)
     ds = xr.Dataset(
         data_vars=dict(
             generation_MW=(
@@ -184,11 +192,20 @@ def _build_dataset(
             plant_name=("resource_mRID", plant_name_arr),
         ),
         coords=dict(
-            time=("time", time_arr, {"units": "minutes since 2020-09-01 00:00:00", "calendar": "proleptic_gregorian"}),
+            time=(
+                "time",
+                time_arr,
+                {
+                    "units": "minutes since 2020-09-01 00:00:00",
+                    "calendar": "proleptic_gregorian",
+                },
+            ),
             resource_mRID=("resource_mRID", resource_mrid_arr),
         ),
     )
-    logger.info("Built dataset with dims time=%d, resource_mRID=%d", num_times, num_resources)
+    logger.info(
+        "Built dataset with dims time=%d, resource_mRID=%d", num_times, num_resources
+    )
 
     # Zarr encoding to match structure: chunks and compressors
     blosc = numcodecs.Blosc(cname="lz4", clevel=5, shuffle=1)
@@ -221,8 +238,14 @@ def _build_dataset(
 
     # Adjust time coordinate attrs to reflect the provided anchor
     ds["time"].attrs["calendar"] = "proleptic_gregorian"
-    anchor_utc = anchor.tz_convert("UTC") if anchor.tzinfo is not None else anchor.tz_localize("UTC")
-    ds["time"].attrs["units"] = "minutes since " + anchor_utc.strftime("%Y-%m-%d %H:%M:%S")
+    anchor_utc = (
+        anchor.tz_convert("UTC")
+        if anchor.tzinfo is not None
+        else anchor.tz_localize("UTC")
+    )
+    ds["time"].attrs["units"] = "minutes since " + anchor_utc.strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
 
     return ds, encoding
 
@@ -261,8 +284,8 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        required=True,
-        help="Path to output Zarr store (directory)",
+        default=default_dir / "windparks_generation.zarr",
+        help="Path to output Zarr store (file)",
     )
     parser.add_argument(
         "--anchor",
@@ -308,5 +331,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
-

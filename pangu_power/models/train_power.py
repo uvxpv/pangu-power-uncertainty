@@ -55,7 +55,25 @@ def model_inference_power(
     input_surface: torch.Tensor,
     aux_constants: Dict[str, torch.Tensor],
 ) -> torch.Tensor:
-    """Inference code for power models."""
+    """
+    Run inference with a power prediction model.
+
+    Parameters
+    ----------
+    model : nn.Module
+        Power prediction model (e.g., PanguPowerPatchRecovery, PanguPowerConv).
+    input : torch.Tensor
+        Upper-level weather input tensor.
+    input_surface : torch.Tensor
+        Surface-level weather input tensor.
+    aux_constants : Dict[str, torch.Tensor]
+        Dictionary containing weather_statistics, constant_maps, and const_h.
+
+    Returns
+    -------
+    torch.Tensor
+        Predicted power capacity factors.
+    """
     output_power = model(
         input,
         input_surface,
@@ -73,7 +91,26 @@ def model_inference_pangu(
     input_surface: torch.Tensor,
     aux_constants: Dict[str, torch.Tensor],
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Inference for the Pangu model. Pangu outputs are normalized."""
+    """
+    Run inference with Pangu-Weather model and denormalize outputs.
+
+    Parameters
+    ----------
+    model : nn.Module
+        Pangu-Weather model instance.
+    input : torch.Tensor
+        Upper-level weather input tensor.
+    input_surface : torch.Tensor
+        Surface-level weather input tensor.
+    aux_constants : Dict[str, torch.Tensor]
+        Dictionary containing weather_statistics, constant_maps, const_h,
+        and weather_statistics_last for denormalization.
+
+    Returns
+    -------
+    Tuple[torch.Tensor, torch.Tensor]
+        (output_upper, output_surface) denormalized to original data range.
+    """
     output_upper, output_surface = model(
         input,
         input_surface,
@@ -98,30 +135,40 @@ def baseline_inference(
     baseline_formula: Optional[BaselineFormula] = None,
     type: str = "persistence",
 ) -> torch.Tensor:
-    """Returns the specified baseline prediction.
-    Persistence: returns the input power as the prediction.
-    Mean: returns the mean power per grid point as the prediction.
-    Formula: returns the prediction using the formula model.
+    """
+    Generate baseline power predictions using simple methods.
+
+    Supported baseline types:
+    - "persistence": Uses input power as prediction (no change forecast).
+    - "mean": Uses mean historical power per grid point.
+    - "formula": Uses physics-based formula with Pangu weather forecasts.
 
     Parameters
     ----------
     input_power : torch.Tensor
         Power capacity factor at time t.
     mean_power : torch.Tensor
-        A tensor containing the mean power per grid point.
+        Mean power per grid point (for "mean" baseline).
     output_upper : Optional[torch.Tensor], optional
-    The upper-level pangu model output used for the formula model, by default None.
+        Upper-level Pangu model output for formula baseline. Required if type="formula".
     output_surface : Optional[torch.Tensor], optional
-        The surface-level pangu model output used for the formula model, by default None.
-    baseline_formula: Optional[BaselineFormula], optional
-        The formula model used for the formula baseline, by default None.
+        Surface-level Pangu model output for formula baseline. Required if type="formula".
+    baseline_formula : Optional[BaselineFormula], optional
+        Formula model instance for formula baseline. Required if type="formula".
     type : str, optional
-        Specifies the type of baseline prediction, by default "persistence".
+        Baseline type: "persistence", "mean", or "formula". Default is "persistence".
 
     Returns
     -------
     torch.Tensor
-        Forecasted power capacity factor at time t+1.
+        Forecasted power capacity factor at time t+horizon.
+
+    Raises
+    ------
+    AssertionError
+        If type="formula" but required inputs are None.
+    NotImplementedError
+        If baseline type is not supported.
     """
 
     if type == "persistence":
@@ -153,42 +200,47 @@ def calculate_loss(
     windpark_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """
-    Calculate the loss for the model output. Applies the land-sea mask to the output and target before calculating the loss.
+    Calculate masked loss excluding invalid data points.
+
+    Applies land-sea mask (excludes land points) and optionally wind park mask
+    (excludes missing wind park data). Loss is computed only on valid points
+    and averaged.
 
     Parameters
     ----------
     output : torch.Tensor
-        The model output.
+        Model predictions (power capacity factors).
     target : torch.Tensor
-        The target values.
+        Target power capacity factors.
     criterion : nn.Module
-        The loss criterion.
+        Loss function (should use reduction="none").
     lsm_expanded : torch.Tensor
-        The land-sea mask.
+        Land-sea mask where 0=land (excluded), non-zero=sea (included).
     windpark_mask : Optional[torch.Tensor]
-        Optional mask for wind park availability (1=available, 0=missing).
+        Wind park availability mask (1=available, 0=missing). If provided,
+        combined with land-sea mask.
 
     Returns
     -------
     torch.Tensor
-        The calculated loss.
+        Scalar loss value (mean over valid points). Returns 0.0 if no valid points.
     """
     mask_not_zero = ~(lsm_expanded == 0)
     mask_not_zero = mask_not_zero.unsqueeze(1)
-    
+
     # Apply wind park mask if provided
     if windpark_mask is not None:
         # Combine with wind park availability mask
         mask_not_zero = mask_not_zero & (windpark_mask > 0)
-    
+
     # Only calculate loss where we have valid data
     if mask_not_zero.any():
         loss = criterion(output[mask_not_zero], target[mask_not_zero])
         return torch.mean(loss)
     else:
-        print("#"*40)
+        print("#" * 40)
         print("This should not happen! No valid points")
-        print("#"*40)
+        print("#" * 40)
         # Return zero loss if no valid points (shouldn't happen but safety check)
         return output.sum() * 0.0
 
@@ -204,9 +256,45 @@ def visualize(
     path: str,
     input_power: Optional[torch.Tensor] = None,
     epoch: Optional[int] = None,
-    use_windpark_mask: bool = False, 
+    use_windpark_mask: bool = False,
 ) -> None:
-    """For documentation, see utils.visuailze_all function"""
+    """
+    Generate visualization plots for power predictions and weather data.
+
+    Loads pre-generated Pangu weather outputs and creates visualization plots
+    comparing predictions, targets, and weather conditions. See `utils.visualize_all`
+    for detailed documentation.
+
+    Parameters
+    ----------
+    output_power : torch.Tensor
+        Model power predictions.
+    target_power : torch.Tensor
+        Target power values.
+    input_surface : torch.Tensor
+        Input surface weather data.
+    input_upper : torch.Tensor
+        Input upper-level weather data.
+    target_surface : torch.Tensor
+        Target surface weather data.
+    target_upper : torch.Tensor
+        Target upper-level weather data.
+    step : str
+        Time step identifier for loading pre-generated Pangu outputs.
+    path : str
+        Directory path to save visualization plots.
+    input_power : Optional[torch.Tensor], optional
+        Input power values for visualization. Default is None.
+    epoch : Optional[int], optional
+        Epoch number to include in plot filenames. Default is None.
+    use_windpark_mask : bool, optional
+        Whether to use wind park mask when loading Pangu outputs. Default is False.
+
+    Returns
+    -------
+    None
+        Plots are saved to disk.
+    """
     if input_power is not None:
         input_power = input_power.detach().cpu().squeeze()
 
@@ -236,21 +324,27 @@ def save_output_pth(
     res_path: str,
 ) -> None:
     """
-    Save the pangu output tensors to .pth files, those are used visualization purposes.
-    Only required, when the pangu outputs are not pre-generated (e.g., when test date range changes).
+    Save Pangu weather output tensors to .pth files for visualization.
+
+    Saves upper-level and surface-level weather forecasts from Pangu model.
+    Only needed when Pangu outputs are not pre-generated (e.g., when test date
+    range changes).
+
     Parameters
     ----------
     output_upper : torch.Tensor
-        The tensor containing the upper level pangu output data.
+        Upper-level Pangu weather output tensor.
     output_surface : torch.Tensor
-        The tensor containing the surface level pangu output data.
+        Surface-level Pangu weather output tensor.
     target_time : str
-        The target time string used to name the output files.
+        Target time string used to name output files (format: "YYYYMMDDHH").
     res_path : str
-        The path to the directory where the output files will be saved.
+        Directory path where output files will be saved (creates "model_output" subdirectory).
+
     Returns
     -------
     None
+        Files saved as `output_upper_{target_time}.pth` and `output_surface_{target_time}.pth`.
     """
 
     output_path = os.path.join(res_path, "model_output")
@@ -268,7 +362,9 @@ def train(
     train_loader: torch.utils.data.DataLoader,
     val_loader: torch.utils.data.DataLoader,
     optimizer: torch.optim.Optimizer,
-    lr_scheduler: torch.optim.lr_scheduler.MultiStepLR,
+    lr_scheduler: Union[
+        torch.optim.lr_scheduler.MultiStepLR, torch.optim.lr_scheduler.ReduceLROnPlateau
+    ],
     res_path: str,
     writer: SummaryWriter,
     logger: logging.Logger,
@@ -278,45 +374,51 @@ def train(
     use_windpark_mask: bool = False,
 ) -> nn.Module:
     """
-    Train the model using the provided training and validation data loaders, optimizer, and learning rate scheduler.
+    Train the model with validation, checkpointing, and early stopping.
 
-    This function performs training over a specified number of epochs, validates the model at specified intervals,
-    saves model checkpoints, and implements early stopping if there is no improvement in validation loss for a
-    certain number of epochs. The training process is synchronized across multiple ranks for distributed training.
+    Performs training over multiple epochs, validates at intervals, saves checkpoints,
+    and implements early stopping (5 epochs without improvement). Synchronizes across
+    ranks for distributed training using DDP.
 
     Parameters
     ----------
     model : nn.Module
-        The model to be trained.
+        Model to train (should be wrapped with DDP if distributed).
     train_loader : torch.utils.data.DataLoader
-        DataLoader for the training dataset.
+        Training dataset DataLoader.
     val_loader : torch.utils.data.DataLoader
-        DataLoader for the validation dataset.
+        Validation dataset DataLoader.
     optimizer : torch.optim.Optimizer
-        Optimizer for updating model parameters.
-    lr_scheduler : torch.optim.lr_scheduler.MultiStepLR
-        Learning rate scheduler.
+        Optimizer for parameter updates.
+    lr_scheduler : Union[torch.optim.lr_scheduler.MultiStepLR, torch.optim.lr_scheduler.ReduceLROnPlateau]
+        Learning rate scheduler. Supports MultiStepLR or ReduceLROnPlateau.
     res_path : str
-        Path to save model checkpoints.
+        Directory path for saving checkpoints and logs.
     writer : SummaryWriter
-        TensorBoard SummaryWriter for logging.
+        TensorBoard writer for metrics logging (rank 0 only).
     logger : logging.Logger
-        Logger for logging training progress and information.
+        Logger for training progress (rank 0 only).
     start_epoch : int
-        The epoch to start training from.
+        Starting epoch number (for resumption).
     rank : int, optional
-        Rank of the current process in distributed training, by default 0.
+        Process rank in distributed training. Default is 0.
     device : Union[torch.device, None], optional
-        Device to run the training on, by default None.
+        Device for training. Default is None.
+    use_windpark_mask : bool, optional
+        If True, uses wind park availability masks from dataset. Default is False.
 
     Returns
     -------
     nn.Module
-        The best model based on validation loss.
+        Best model (lowest validation loss) as deep copy.
+
+    Notes
+    -----
+    Early stopping triggers after 5 epochs without validation improvement.
+    Checkpoints saved at intervals (cfg.PG.TRAIN.SAVE_INTERVAL) and after each epoch (last).
+    Validation runs at intervals (cfg.PG.VAL.INTERVAL).
     """
-    # Elias Setup
     criterion = nn.L1Loss(reduction="none")
-    # criterion = torch.nn.SmoothL1Loss(beta=0.02)
 
     epochs = cfg.PG.TRAIN.EPOCHS
     best_loss = float("inf")
@@ -344,8 +446,6 @@ def train(
             i,
             use_windpark_mask,
         )
-        # Elias Setup
-        # lr_scheduler.step()
 
         if rank == 0 and i % cfg.PG.TRAIN.SAVE_INTERVAL == 0:
             save_model_checkpoint(model, optimizer, lr_scheduler, res_path, i)
@@ -377,9 +477,6 @@ def train(
                 use_windpark_mask,
             )
 
-            lr_scheduler.step(val_loss)
-            print(f"Learning rate: {lr_scheduler.get_last_lr()}")
-
             # Set best loss
             if val_loss < best_loss:
                 best_loss = val_loss
@@ -391,6 +488,11 @@ def train(
                 )
                 early_stop_flag[0] = 1  # Set the early stop flag
 
+        if isinstance(lr_scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
+            lr_scheduler.step(val_loss)
+        else:
+            lr_scheduler.step()
+        print(f"Learning rate: {optimizer.param_groups[0]['lr']}")
         # Broadcast early stop flag from rank 0 to all other ranks
         dist.broadcast(early_stop_flag, src=0)
 
@@ -413,43 +515,52 @@ def train_one_epoch(
     use_windpark_mask: bool = False,
 ) -> float:
     """
-    Trains the model for one epoch.
+    Train the model for one epoch with distributed training support.
+
+    Processes all batches, computes masked loss, scales gradients for DDP compatibility,
+    and aggregates epoch statistics across ranks. Handles both standard and windpark
+    dataset formats.
 
     Parameters
     ----------
     model : nn.Module
-        The model to train.
+        Model to train (wrapped with DDP if distributed).
     train_loader : torch.utils.data.DataLoader
-        The data loader for the training data.
+        Training DataLoader.
     optimizer : torch.optim.Optimizer
-        The optimizer for training.
+        Optimizer for parameter updates.
     criterion : nn.Module
-        The loss criterion.
+        Loss function (should use reduction="none").
     aux_constants : Dict[str, torch.Tensor]
-        Auxiliary constants for the model. Contains weather statistics and constant maps.
+        Model constants: weather_statistics, constant_maps, const_h.
     logger : logging.Logger
-        The logger for logging information.
+        Logger instance (rank 0 only).
     rank : int
-        The rank of the current process.
+        Process rank in distributed training.
     device : Union[torch.device, None]
-        The device to train on.
+        Device for training.
     epoch : int
-        The current epoch number.
-    use_windpark_mask : bool
-        Whether to use wind park mask from dataset.
+        Current epoch number.
+    use_windpark_mask : bool, optional
+        If True, expects dataset with 9 elements (includes masks). Default is False.
 
     Returns
     -------
     float
-        The average loss for the epoch.
+        Global average loss across all ranks and batches.
+
+    Notes
+    -----
+    In distributed mode, loss is scaled by (n_local / n_avg) to ensure DDP's gradient
+    averaging equals the global masked mean. Gradients are clipped to norm 1.0.
     """
     world_size = dist.get_world_size()
     # Load lsm and calculate loss
     lsm_expanded = load_land_sea_mask(device)
     print(f"Starting epoch {epoch}/{cfg.PG.TRAIN.EPOCHS}")
 
-    epoch_numerator = torch.tensor(0.0, device=device)           # sum of masked losses
-    epoch_denominator = torch.tensor(0, device=device, dtype=torch.long) 
+    epoch_numerator = torch.tensor(0.0, device=device)  # sum of masked losses
+    epoch_denominator = torch.tensor(0, device=device, dtype=torch.long)
     for batch_idx, train_data in enumerate(train_loader):
         # Handle both regular and windpark dataset formats
         if use_windpark_mask and len(train_data) == 9:
@@ -476,7 +587,7 @@ def train_one_epoch(
                 periods,
             ) = train_data
             target_mask = None
-            
+
         input, input_surface, target_power = (
             input.to(device),
             input_surface.to(device),
@@ -486,29 +597,46 @@ def train_one_epoch(
 
         # Model inference
         output_power = model_inference_power(model, input, input_surface, aux_constants)
-        loss = calculate_loss(output_power, target_power, criterion, lsm_expanded, target_mask)
-        amount_of_datapoints_per_rank = torch.tensor(target_mask.sum().item() if target_mask is not None else lsm_expanded.sum().item(), device=device, dtype=torch.long)
+        loss = calculate_loss(
+            output_power, target_power, criterion, lsm_expanded, target_mask
+        )
+        amount_of_datapoints_per_rank = torch.tensor(
+            (
+                target_mask.sum().item()
+                if target_mask is not None
+                else lsm_expanded.sum().item()
+            ),
+            device=device,
+            dtype=torch.long,
+        )
         if world_size > 1:
-            n_local = torch.as_tensor(amount_of_datapoints_per_rank, device=loss.device, dtype=torch.long)
+            n_local = torch.as_tensor(
+                amount_of_datapoints_per_rank, device=loss.device, dtype=torch.long
+            )
             n_total = n_local.clone()
-            dist.all_reduce(n_total, op=dist.ReduceOp.SUM)        # N = sum_i n_i
-            n_avg = (n_total.float() / world_size).clamp(min=1)   # average count per rank
+            dist.all_reduce(n_total, op=dist.ReduceOp.SUM)  # N = sum_i n_i
+            n_avg = (n_total.float() / world_size).clamp(
+                min=1
+            )  # average count per rank
             # Scale so DDP's avg of per-rank grads equals grad of global masked mean
             scaled_loss = loss * (n_local.float() / n_avg)
         else:
             scaled_loss = loss
             n_local = amount_of_datapoints_per_rank
         # Backpropagation
-        # new line after print so ranks don't print in the same line 
+        # new line after print so ranks don't print in the same line
         print(f"Rank {rank} Loss: {loss.item()}, scaled loss: {scaled_loss.item()}")
-        epoch_numerator += (loss.detach() * n_local.to(torch.float32)) # summes up the loss for each rank
-        epoch_denominator += n_local # summes up the number of datapoints for each rank
-
+        epoch_numerator += loss.detach() * n_local.to(
+            torch.float32
+        )  # summes up the loss for each rank
+        epoch_denominator += n_local  # summes up the number of datapoints for each rank
 
         optimizer.zero_grad()
         model.train()
         scaled_loss.backward()
-        torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
+        torch.nn.utils.clip_grad_norm_(
+            [p for p in model.parameters() if p.requires_grad], 1.0
+        )
 
         optimizer.step()
 
@@ -517,47 +645,57 @@ def train_one_epoch(
         dist.all_reduce(epoch_denominator, op=dist.ReduceOp.SUM)
 
     global_epoch_mean = (epoch_numerator / epoch_denominator.clamp(min=1)).item()
-        
+
     if rank == 0:
-        print(f"Rank {rank} Epoch {epoch} finished with global epoch mean: {global_epoch_mean:.4f} \n")
+        print(
+            f"Rank {rank} Epoch {epoch} finished with global epoch mean: {global_epoch_mean:.4f} \n"
+        )
         logger.info("Epoch {} : {:.3f}".format(epoch, global_epoch_mean))
     if target_mask is not None:
         if rank == 0:
             print(f"Amount of datapoints used for loss calculation:")
-        print(f"Rank {rank}: {amount_of_datapoints_per_rank.item()}") # print this on each rank
+        print(
+            f"Rank {rank}: {amount_of_datapoints_per_rank.item()}"
+        )  # print this on each rank
     return global_epoch_mean
 
 
 def save_model_checkpoint(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    lr_scheduler: torch.optim.lr_scheduler.ReduceLROnPlateau, # torch.optim.lr_scheduler.MultiStepLR, # Elias Setup
+    lr_scheduler: Union[
+        torch.optim.lr_scheduler.ReduceLROnPlateau, torch.optim.lr_scheduler.MultiStepLR
+    ],
     res_path: str,
     epoch: int,
     type: str = "train",
 ) -> None:
     """
-    Save the model checkpoint to a specified directory.
+    Save model checkpoint with optimizer and scheduler states.
 
     Parameters
     ----------
     model : nn.Module
-        The model to be saved.
+        Model to save (should be DDP-wrapped, uses model.module.state_dict()).
     optimizer : torch.optim.Optimizer
-        The optimizer associated with the model.
-    lr_scheduler : torch.optim.lr_scheduler.MultiStepLR
-        The learning rate scheduler associated with the model.
+        Optimizer state to save.
+    lr_scheduler : Union[torch.optim.lr_scheduler.ReduceLROnPlateau, torch.optim.lr_scheduler.MultiStepLR]
+        Learning rate scheduler state to save.
     res_path : str
-        The directory path where the model checkpoint will be saved.
+        Directory path (creates "models" subdirectory).
     epoch : int
-        The current epoch number.
+        Current epoch number (saved in checkpoint).
     type : str, optional
-        The type of checkpoint to save (only adapts the checkpoint name). Options are "train", "best", or "last".
+        Checkpoint type determining filename:
+        - "train": `train_{epoch}.pth`
+        - "best": `best_checkpoint.pth` (overwrites previous)
+        - "last": `last.pth` (overwrites previous)
         Default is "train".
 
     Returns
     -------
     None
+        Checkpoint saved to `{res_path}/models/{filename}.pth`.
     """
     model_save_path = os.path.join(res_path, "models")
     utils.mkdirs(model_save_path)
@@ -581,7 +719,9 @@ def save_model_checkpoint(
 def validate(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    lr_scheduler: torch.optim.lr_scheduler.ReduceLROnPlateau, # torch.optim.lr_scheduler.MultiStepLR, # Elias Setup
+    lr_scheduler: Union[
+        torch.optim.lr_scheduler.ReduceLROnPlateau, torch.optim.lr_scheduler.MultiStepLR
+    ],
     val_loader: torch.utils.data.DataLoader,
     criterion: nn.Module,
     aux_constants: Dict[str, torch.Tensor],
@@ -598,48 +738,60 @@ def validate(
     use_windpark_mask: bool = False,
 ) -> Tuple[float, nn.Module, int]:
     """
-    Validate the model on the validation dataset and update the best model if the validation loss improves.
+    Validate model and update best model if validation loss improves.
+
+    Computes validation loss across all batches, aggregates across ranks in distributed
+    mode, logs metrics, generates visualizations, and saves best model checkpoint.
 
     Parameters
     ----------
     model : nn.Module
-        The neural network model to be validated.
+        Model to validate (wrapped with DDP if distributed).
     optimizer : torch.optim.Optimizer
-        The optimizer used for training the model.
-    lr_scheduler : torch.optim.lr_scheduler.MultiStepLR
-        The learning rate scheduler used during training.
+        Optimizer (used for checkpoint saving).
+    lr_scheduler : Union[torch.optim.lr_scheduler.ReduceLROnPlateau, torch.optim.lr_scheduler.MultiStepLR]
+        Learning rate scheduler (used for checkpoint saving).
     val_loader : torch.utils.data.DataLoader
-        DataLoader for the validation dataset.
+        Validation DataLoader.
     criterion : nn.Module
-        The loss function used to calculate the validation loss.
+        Loss function (should use reduction="none").
     aux_constants : Dict[str, torch.Tensor]
-        Auxiliary constants required for model inference.
+        Model constants for inference.
     writer : SummaryWriter
-        TensorBoard SummaryWriter for logging.
+        TensorBoard writer (rank 0 only).
     logger : logging.Logger
-        Logger for logging validation information.
+        Logger instance (rank 0 only).
     res_path : str
-        Path to save the results and model checkpoints.
+        Directory path for saving checkpoints and visualizations.
     best_loss : float
-        The best validation loss achieved so far.
+        Best validation loss seen so far.
     epoch_loss : float
-        The training loss for the current epoch.
+        Training loss for current epoch (for logging).
     best_model : nn.Module
-        The best model based on validation loss.
+        Best model copy (updated if validation improves).
     epochs_since_last_improvement : int
-        Number of epochs since the last improvement in validation loss. Needed for early stopping.
+        Counter for early stopping (incremented if no improvement).
     rank : int
-        Rank of the current process (used for distributed training).
+        Process rank in distributed training.
     device : Union[torch.device, None]
-        Device to run the validation on.
+        Device for validation.
     epoch : int
-        The current epoch number.
-    use_windpark_mask : bool
-        Whether to use wind park mask from the real dataset.
+        Current epoch number.
+    use_windpark_mask : bool, optional
+        If True, expects dataset with 9 elements (includes masks). Default is False.
+
     Returns
     -------
     Tuple[float, nn.Module, int]
-        A tuple containing the validation loss, the best model, and the number of epochs since the last improvement.
+        (validation_loss, best_model, epochs_since_last_improvement)
+        - validation_loss: Current epoch validation loss.
+        - best_model: Best model copy (updated if improved).
+        - epochs_since_last_improvement: Updated counter.
+
+    Notes
+    -----
+    Best model is saved as both checkpoint dict and full model object (best_model.pth).
+    Visualizations are generated only on rank 0.
     """
 
     print(f"Starting validation at epoch {epoch}")
@@ -676,7 +828,7 @@ def validate(
                     periods_val,
                 ) = val_data
                 target_mask_val = None
-                
+
             input_upper_val, input_surface_val, target_power_val = (
                 input_upper_val.to(device),
                 input_surface_val.to(device),
@@ -686,15 +838,23 @@ def validate(
                 model, input_upper_val, input_surface_val, aux_constants
             )
             loss = calculate_loss(
-                output_power_val, target_power_val, criterion, lsm_expanded, target_mask_val
+                output_power_val,
+                target_power_val,
+                criterion,
+                lsm_expanded,
+                target_mask_val,
             )
             print(f"Rank {rank} Loss: {loss.item()}")
             n_local = torch.tensor(
-                target_mask_val.sum().item() if target_mask_val is not None else lsm_expanded.sum().item(),
+                (
+                    target_mask_val.sum().item()
+                    if target_mask_val is not None
+                    else lsm_expanded.sum().item()
+                ),
                 device=device,
                 dtype=torch.long,
             )
-            val_numerator += (loss.detach() * n_local.to(torch.float32))
+            val_numerator += loss.detach() * n_local.to(torch.float32)
             val_denominator += n_local
 
         if world_size > 1:

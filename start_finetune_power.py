@@ -1,3 +1,27 @@
+"""
+Main entry point for fine-tuning Pangu-Weather models on synthetic power generation datasets.
+
+This script fine-tunes Pangu-Weather-based models using parameter-efficient fine-tuning (LoRA)
+on synthetic power generation data (energy_dataset.py). After training completes, it automatically evaluates
+the best model on the test dataset.
+
+The script supports both single-GPU and distributed multi-GPU training modes.
+
+Usage:
+    # Single GPU training
+    python start_finetune_power.py --type_net fformula2
+
+    # Distributed training on 4 GPUs
+    torchrun --nproc_per_node=4 start_finetune_power.py --dist --type_net fformula2
+
+Arguments:
+    --type_net: Network type identifier for saving results (default: "fformula2")
+    --dist: Enable distributed training mode
+    --start_epoch: Starting epoch for training (default: 1)
+
+After training, the best model checkpoint is automatically tested on the test dataset.
+"""
+
 import torch
 import argparse
 from pangu_power.finetune.finetune_power import main, test_best_model, ddp_setup
