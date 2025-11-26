@@ -1,3 +1,7 @@
+"""
+This script is mainly for visualizations of the CRPS data used in .ipynb files.
+"""
+
 import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd

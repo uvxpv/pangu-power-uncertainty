@@ -1,7 +1,6 @@
 import argparse
 import logging
 import os
-import shutil
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -61,7 +60,9 @@ def _get_open_chunks(time: int, level: int, lat: int, lon: int) -> Dict[str, int
     }
 
 
-def _get_final_chunks(time: int, level: int, lat: int, lon: int, is_sfc: bool) -> Dict[str, int]:
+def _get_final_chunks(
+    time: int, level: int, lat: int, lon: int, is_sfc: bool
+) -> Dict[str, int]:
     if is_sfc:
         return {"time": time, "latitude": lat, "longitude": lon}
     else:
@@ -188,7 +189,9 @@ def _transpose_vars(ds: xr.Dataset) -> xr.Dataset:
     for var_name in list(ds.data_vars):
         dims = ds[var_name].dims
         if ("level" in dims) and (dims != ("time", "level", "latitude", "longitude")):
-            ds[var_name] = ds[var_name].transpose("time", "level", "latitude", "longitude")
+            ds[var_name] = ds[var_name].transpose(
+                "time", "level", "latitude", "longitude"
+            )
         elif ("level" not in dims) and (dims != ("time", "latitude", "longitude")):
             ds[var_name] = ds[var_name].transpose("time", "latitude", "longitude")
     return ds
@@ -214,7 +217,9 @@ def open_and_normalize_dataset(
     logging.info("Opening %s", filepath)
     # engine netcdf4 offers broad compatibility; fallback to default if unavailable
     try:
-        ds = xr.open_dataset(filepath, chunks=open_chunks, decode_times=True, engine="netcdf4")
+        ds = xr.open_dataset(
+            filepath, chunks=open_chunks, decode_times=True, engine="netcdf4"
+        )
     except Exception:
         ds = xr.open_dataset(filepath, chunks=open_chunks, decode_times=True)
     ds = _drop_extra_dims_and_coords(ds)
@@ -296,7 +301,9 @@ def consolidate_metadata(store_path: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Create ERA5 2021-2023 Zarr store from monthly NetCDF pl/sfc files.")
+    parser = argparse.ArgumentParser(
+        description="Create ERA5 2021-2023 Zarr store from monthly NetCDF pl/sfc files."
+    )
     parser.add_argument(
         "--base-dir",
         default="/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ec.era5",
@@ -309,13 +316,39 @@ def main() -> None:
     )
     parser.add_argument("--start-year", type=int, default=2021)
     parser.add_argument("--end-year", type=int, default=2023)
-    parser.add_argument("--time-chunk", type=int, default=1, help="Chunk size along time (1 means per-timestamp chunks)")
-    parser.add_argument("--level-chunk", type=int, default=13, help="Chunk size along level for pl variables")
-    parser.add_argument("--lat-chunk", type=int, default=721, help="Chunk size along latitude")
-    parser.add_argument("--lon-chunk", type=int, default=1440, help="Chunk size along longitude")
-    parser.add_argument("--overwrite", action="store_true", help="Delete existing Zarr store before writing")
-    parser.add_argument("--no-consolidate", action="store_true", help="Skip Zarr metadata consolidation at end")
-    parser.add_argument("--log-level", default="INFO", help="Logging level (DEBUG, INFO, WARNING, ERROR)")
+    parser.add_argument(
+        "--time-chunk",
+        type=int,
+        default=1,
+        help="Chunk size along time (1 means per-timestamp chunks)",
+    )
+    parser.add_argument(
+        "--level-chunk",
+        type=int,
+        default=13,
+        help="Chunk size along level for pl variables",
+    )
+    parser.add_argument(
+        "--lat-chunk", type=int, default=721, help="Chunk size along latitude"
+    )
+    parser.add_argument(
+        "--lon-chunk", type=int, default=1440, help="Chunk size along longitude"
+    )
+    parser.add_argument(
+        "--append",
+        action="store_true",
+        help="Append to existing Zarr store if it exists",
+    )
+    parser.add_argument(
+        "--no-consolidate",
+        action="store_true",
+        help="Skip Zarr metadata consolidation at end",
+    )
+    parser.add_argument(
+        "--log-level",
+        default="INFO",
+        help="Logging level (DEBUG, INFO, WARNING, ERROR)",
+    )
 
     args = parser.parse_args()
 
@@ -327,16 +360,26 @@ def main() -> None:
     base_dir: str = args.base_dir
     out_store: str = args.out
 
-    if args.overwrite and os.path.exists(out_store):
-        logging.info("Removing existing Zarr store: %s", out_store)
-        shutil.rmtree(out_store)
+    # Check if output store exists
+    store_exists = os.path.exists(out_store)
+    if store_exists and not args.append:
+        raise FileExistsError(
+            f"Zarr store already exists at {out_store}. "
+            "Use --append flag to append to existing store, or remove the existing store manually."
+        )
 
-    open_chunks = _get_open_chunks(args.time_chunk, args.level_chunk, args.lat_chunk, args.lon_chunk)
-    pl_final_chunks = _get_final_chunks(args.time_chunk, args.level_chunk, args.lat_chunk, args.lon_chunk, is_sfc=False)
-    sfc_final_chunks = _get_final_chunks(args.time_chunk, args.level_chunk, args.lat_chunk, args.lon_chunk, is_sfc=True)
+    open_chunks = _get_open_chunks(
+        args.time_chunk, args.level_chunk, args.lat_chunk, args.lon_chunk
+    )
+    pl_final_chunks = _get_final_chunks(
+        args.time_chunk, args.level_chunk, args.lat_chunk, args.lon_chunk, is_sfc=False
+    )
+    sfc_final_chunks = _get_final_chunks(
+        args.time_chunk, args.level_chunk, args.lat_chunk, args.lon_chunk, is_sfc=True
+    )
 
-    # If store already exists and we're not overwriting, we should append.
-    is_first = not os.path.exists(out_store)
+    # If store already exists and --append is set, we should append.
+    is_first = not store_exists
     for year in range(args.start_year, args.end_year + 1):
         for month in range(1, 13):
             pl_path = build_file_path(base_dir, year, month, "pl")
@@ -346,17 +389,27 @@ def main() -> None:
                 logging.warning("No files found for %04d-%02d; skipping", year, month)
                 continue
 
-            ds_pl = open_and_normalize_dataset(pl_path, PRESSURE_LEVEL_VARIABLES, open_chunks, pl_final_chunks)
-            ds_sfc = open_and_normalize_dataset(sfc_path, SURFACE_VARIABLES, open_chunks, sfc_final_chunks)
+            ds_pl = open_and_normalize_dataset(
+                pl_path, PRESSURE_LEVEL_VARIABLES, open_chunks, pl_final_chunks
+            )
+            ds_sfc = open_and_normalize_dataset(
+                sfc_path, SURFACE_VARIABLES, open_chunks, sfc_final_chunks
+            )
 
             ds_month = merge_pl_and_sfc(ds_pl, ds_sfc)
             if ds_month is None:
-                logging.warning("No data for %04d-%02d after filtering; skipping", year, month)
+                logging.warning(
+                    "No data for %04d-%02d after filtering; skipping", year, month
+                )
                 continue
 
             # Sanity-check dims exist as expected
             if "time" not in ds_month.dims:
-                logging.error("Dataset for %04d-%02d has no 'time' dimension; skipping", year, month)
+                logging.error(
+                    "Dataset for %04d-%02d has no 'time' dimension; skipping",
+                    year,
+                    month,
+                )
                 continue
 
             write_month(ds_month, out_store, is_first=is_first)

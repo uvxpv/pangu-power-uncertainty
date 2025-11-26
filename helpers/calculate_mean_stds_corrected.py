@@ -133,10 +133,7 @@ def calculate_mean_stds(era5_path: str, year: str = "2022", output_path: str = N
 
     print(f"\nSaving to: {output_path}")
     if os.path.exists(output_path):
-        print(f"Removing existing file at {output_path}")
-        import shutil
-
-        shutil.rmtree(output_path)
+        raise FileExistsError(f"File at {output_path} already exists")
 
     output_ds.to_zarr(output_path, mode="w")
     print(f"Successfully saved mean standard deviations to {output_path}")

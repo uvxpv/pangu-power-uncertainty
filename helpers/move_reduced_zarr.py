@@ -37,6 +37,7 @@ def main():
     ap.add_argument(
         "--overwrite",
         action="store_true",
+        default=False,
         help="Allow overwriting an existing output store",
     )
     args = ap.parse_args()

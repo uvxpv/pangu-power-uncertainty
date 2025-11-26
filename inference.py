@@ -1,20 +1,24 @@
 import argparse
 import os
-import torch
-from pangu_power.era5_data import utils, utils_data
-from pangu_power.era5_data.config import cfg
-from pangu_power.finetune.finetune_power import create_dataloader
-from pangu_power.finetune.finetune_windparks import create_windpark_dataloaders
-from pangu_power.models.train_power import model_inference_power, load_land_sea_mask
-import xarray as xr
-import numpy as np
-from datetime import datetime
 import time
-from pangu_power.finetune.finetune_power import ddp_setup
+from datetime import datetime
+
+import numpy as np
+import torch
+import xarray as xr
 from torch.distributed import destroy_process_group
 from torch.nn.parallel import DistributedDataParallel as DDP
 
-if __name__ == "__main__":
+from pangu_power.era5_data import utils_data
+from pangu_power.era5_data.config import cfg
+from pangu_power.finetune.finetune_power import create_dataloader, ddp_setup
+from pangu_power.finetune.finetune_windparks import (
+    create_single_windpark_dataloader,
+)
+from pangu_power.models.train_power import load_land_sea_mask, model_inference_power
+
+
+def main():
     """
     This script is used to run inference on the trained models.
     The forecast is being made over the whole domain of the ERA5 data.
@@ -35,15 +39,15 @@ if __name__ == "__main__":
         help="Directory to save outputs",
     )
     parser.add_argument(
-        "--num_batches", type=int, default=10000, help="Number of batches to process"
-    )
-    parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
-    parser.add_argument(
         "--filename",
         type=str,
-        default="Lucca_Upsample_Patch_18_22",
+        default="Test_new_loader",
         help="Filename to save outputs",
     )
+    parser.add_argument(
+        "--num_batches", type=int, default=5, help="Number of batches to process"
+    )
+    parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     parser.add_argument(
         "--resume",
         action="store_true",
@@ -53,8 +57,26 @@ if __name__ == "__main__":
     parser.add_argument(
         "--use_windpark_indices",
         action="store_true",
-        default=False,
+        default=True,
         help="Use real data if true, else synthetic data",
+    )
+    parser.add_argument(
+        "--start_time",
+        type=str,
+        default="20220101",
+        help="Start date for inference dataset in format YYYYMMDD",
+    )
+    parser.add_argument(
+        "--end_time",
+        type=str,
+        default="20221231",
+        help="End date for inference dataset in format YYYYMMDD",
+    )
+    parser.add_argument(
+        "--frequency",
+        type=str,
+        default="24h",
+        help="Sampling frequency for inference dataset (e.g., '6h', '12h', '24h')",
     )
     args = parser.parse_args()
     try:
@@ -82,17 +104,29 @@ if __name__ == "__main__":
     if args.dist:
         torch.distributed.barrier()
 
-    # write test_loader in middle to get parallelized inference
+    start_time = time.time()
+
+    # Create test dataloader
     if args.use_windpark_indices:
-        _, test_loader, _ = create_windpark_dataloaders(rank, world_size, args.dist)
+        test_loader = create_single_windpark_dataloader(
+            args.start_time,
+            args.end_time,
+            shuffle=False,
+            freq=args.frequency,
+            use_new_era5_path=True,
+            rank=rank,
+            world_size=world_size,
+            pin_memory=True,
+        )
+        print(f"Test loader created with {len(test_loader)} batches")
     else:
         test_loader = create_dataloader(
-            "20180101",  # cfg.PG.TEST.START_TIME,
-            "20221231",  # cfg.PG.TEST.END_TIME,
-            "24h",  # cfg.PG.TEST.FREQUENCY,
-            24,  # cfg.PG.HORIZON,
+            args.start_time,
+            args.end_time,
+            args.frequency,
+            cfg.PG.HORIZON,
             1,  # Batch size
-            True,
+            False,  # No shuffle for inference
             args.dist,
         )
 
@@ -116,15 +150,10 @@ if __name__ == "__main__":
             out_path = os.path.join(
                 args.output_dir, args.filename + "_" + str(int(time.time())) + ".zarr"
             )
-            if os.path.exists(out_path):
-                import shutil
-
-                shutil.rmtree(out_path)
 
     lsm_expanded = load_land_sea_mask(device)
-    lsm_sum = (
-        lsm_expanded.sum().item()
-    )  # is only used if synthetic data and not really needed as it is constant for all batches
+    # Used for valid_count when synthetic data (no windpark mask)
+    lsm_sum = lsm_expanded.sum().item()
 
     aux_constants = utils_data.loadAllConstants(device=device)
     lat = test_loader.dataset.era5_surface["latitude"].values
@@ -133,30 +162,30 @@ if __name__ == "__main__":
     for batch_id, batch in enumerate(test_loader):
         if batch_id >= args.num_batches:
             break
+
+        if args.use_windpark_indices:
+            (
+                input_upper,
+                input_surface,
+                _,
+                target_power,
+                _,
+                _,
+                periods,
+                _input_mask,
+                output_mask,
+            ) = batch
         else:
-            if args.use_windpark_indices:
-                (
-                    input_upper,
-                    input_surface,
-                    _,
-                    target_power,
-                    _,
-                    _,
-                    periods,
-                    _input_mask,
-                    output_mask,
-                ) = batch
-            else:
-                (
-                    input_upper,
-                    input_surface,
-                    _,
-                    target_power,
-                    _,
-                    _,
-                    periods,
-                ) = batch
-                output_mask = None
+            (
+                input_upper,
+                input_surface,
+                _,
+                target_power,
+                _,
+                _,
+                periods,
+            ) = batch
+            output_mask = None
 
         print(
             f"Inference batch {batch_id} out of {min(len(test_loader), args.num_batches) - 1} batches"
@@ -259,7 +288,10 @@ if __name__ == "__main__":
                     batch_ds.to_zarr(
                         out_path, mode="a", append_dim="time", consolidated=True
                     )
+
     if rank == 0:
+        end_time = time.time()
+        print(f"Inference time: {end_time - start_time} seconds")
         print(f"Saved Zarr dataset to {out_path}")
 
     if args.dist:
@@ -268,3 +300,7 @@ if __name__ == "__main__":
     print(f"[RANK {rank}] Inference complete.")
     if args.dist:
         destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
