@@ -5,7 +5,11 @@ from pangu_power.era5_data import utils, utils_data
 from pangu_power.era5_data.config import cfg
 from pangu_power.era5_data.utils import create_ifs_dataloader
 from pangu_power.finetune.finetune_power import ddp_setup
-from pangu_power.models.train_power import model_inference_power, calculate_loss, load_land_sea_mask
+from pangu_power.models.train_power import (
+    model_inference_power,
+    calculate_loss,
+    load_land_sea_mask,
+)
 import xarray as xr
 import numpy as np
 from datetime import datetime
@@ -16,11 +20,14 @@ import time
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model_path", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/Lucca_Upsample_Patch/24/models/best_model.pth", help="Path to saved model checkpoint")
-    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/ifs-pertubation_Upsample_Patch_22", help="Directory to save outputs")
-    parser.add_argument("--num_batches", type=int, default=500, help="Number of batches to process, per accelerator")
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     args = parser.parse_args()
+
+    cfg_ifs = cfg.UQ.IFS
+
+    output_dir = cfg_ifs.OUTPUT_DIR
+    num_batches = cfg_ifs.NUM_BATCHES
+    use_windpark_indices = cfg_ifs.USE_WINDPARK_INDICES
     time_start = time.time()
     already_initialized = False
 
@@ -38,15 +45,21 @@ if __name__ == "__main__":
     device = torch.device(f"cuda:{local_rank}")
     torch.cuda.set_device(device)
 
+    if use_windpark_indices:
+        model_path = cfg.UQ.REAL.MODEL_PATH
+        output_dir = os.path.join(output_dir, "real")
+    else:
+        model_path = cfg.UQ.SYNTH.MODEL_PATH
+        output_dir = os.path.join(output_dir, "synth")
 
-    model = torch.load(args.model_path, map_location=device)
+    model = torch.load(model_path, map_location=device)
     if args.dist:
         model = DDP(model, device_ids=[local_rank])
-        
+
     model.to(device)
     model.eval()
     if rank == 0:
-        utils.mkdirs(args.output_dir)
+        utils.mkdirs(output_dir)
 
     # Sync before all processes start
     if args.dist:
@@ -56,65 +69,65 @@ if __name__ == "__main__":
         horizon=24,
         batch_size=1,
         shuffle=False,
-        distributed=args.dist, 
+        distributed=args.dist,
     )
     lat = test_loader.dataset.lat
     lon = test_loader.dataset.lon
 
     # Rank 0 initializes output
     if rank == 0:
-        out_path = os.path.join(args.output_dir, f"IFS_{int(time.time())}.zarr")
+        out_path = os.path.join(output_dir, f"IFS_{int(time.time())}.zarr")
         if os.path.exists(out_path):
-            print(f"Removing previous output at {out_path}")
-            import shutil
-            shutil.rmtree(out_path)
+            raise FileExistsError(f"Zarr store at {out_path} already exists")
 
     aux_constants = utils_data.loadAllConstants(device=device)
 
     for batch_id, batch in enumerate(test_loader):
-        if batch_id >= args.num_batches:
+        if batch_id >= num_batches:
             break
-            
+
         input_upper, input_surface, _, target_power, _, _, periods = batch
 
         # remove the leading batch‐size=1 dim
-        input_upper   = input_upper.squeeze(0)   # → (50, 5, 13, 721, 1440)
-        input_surface = input_surface.squeeze(0) # → (50, 4, 721, 1440)
-        target_power  = target_power.squeeze(0)  # → (1, 721, 1440)
+        input_upper = input_upper.squeeze(0)  # (50, 5, 13, 721, 1440)
+        input_surface = input_surface.squeeze(0)  # (50, 4, 721, 1440)
+        target_power = target_power.squeeze(0)  # (1, 721, 1440)
 
-        ensemble_size = input_upper.shape[0] 
-
+        ensemble_size = input_upper.shape[0]
 
         input_upper = input_upper.pin_memory()
         input_surface = input_surface.pin_memory()
         target_power = target_power.pin_memory()
 
-        timestamp_np = np.datetime64(datetime.strptime(periods[1][0], "%Y%m%d%H"), 'ns')
+        timestamp_np = np.datetime64(datetime.strptime(periods[1][0], "%Y%m%d%H"), "ns")
 
-        timestamp_int = timestamp_np.astype('datetime64[ns]').astype('int64')
+        timestamp_int = timestamp_np.astype("datetime64[ns]").astype("int64")
         timestamp_tensor = torch.tensor(timestamp_int, dtype=torch.int64, device=device)
-
 
         forecast_list = []
         for m in range(ensemble_size):
             print(f"[RANK {rank}] Batch {batch_id} ensemble {m} done.")
-            inp_u = input_upper[m:m+1].to(device, non_blocking=True)
-            inp_s = input_surface[m:m+1].to(device, non_blocking=True)
+            inp_u = input_upper[m : m + 1].to(device, non_blocking=True)
+            inp_s = input_surface[m : m + 1].to(device, non_blocking=True)
             f = model_inference_power(model, inp_u, inp_s, aux_constants)
-            f = f.squeeze(0).detach().cpu().numpy() # immediately back to CPU
+            f = f.squeeze(0).detach().cpu().numpy()  # immediately back to CPU
             forecast_list.append(f)
             del inp_u, inp_s, f
             torch.cuda.empty_cache()
 
         forecast_tensor = torch.stack(
             [torch.from_numpy(f).to(device) for f in forecast_list], dim=0
-        )      # [50,lat,lon]
+        )  # [50,lat,lon]
 
-        target_tensor   = target_power.squeeze(0).to(device, non_blocking=True)
+        target_tensor = target_power.squeeze(0).to(device, non_blocking=True)
 
-        gathered_forecasts = [torch.zeros_like(forecast_tensor) for _ in range(world_size)]
+        gathered_forecasts = [
+            torch.zeros_like(forecast_tensor) for _ in range(world_size)
+        ]
         gathered_targets = [torch.zeros_like(target_tensor) for _ in range(world_size)]
-        gathered_timestamps = [torch.zeros_like(timestamp_tensor) for _ in range(world_size)]
+        gathered_timestamps = [
+            torch.zeros_like(timestamp_tensor) for _ in range(world_size)
+        ]
 
         # Sync
         if args.dist:
@@ -128,30 +141,32 @@ if __name__ == "__main__":
         if rank == 0:
             for r in range(world_size):
                 print(f"[RANK {rank}] Saving forecast from rank {r}")
-                fc_block = gathered_forecasts[r].cpu().numpy()     # shape (50,lat,lon)
-                tgt      = gathered_targets[r].cpu().numpy()     # shape (lat,lon)
-                ts_i     = gathered_timestamps[r].cpu().item()      # int64
-                ts0      = np.datetime64(ts_i, "ns")
+                fc_block = gathered_forecasts[r].cpu().numpy()  # shape (50,lat,lon)
+                tgt = gathered_targets[r].cpu().numpy()  # shape (lat,lon)
+                ts_i = gathered_timestamps[r].cpu().item()  # int64
+                ts0 = np.datetime64(ts_i, "ns")
 
                 batch_ds = xr.Dataset(
                     {
-                    "forecast": (["ensemble","time","lat","lon"],
-                                fc_block),   
-                    "target":   (["time","lat","lon"],
-                                tgt[None]),
+                        "forecast": (["ensemble", "time", "lat", "lon"], fc_block),
+                        "target": (["time", "lat", "lon"], tgt[None]),
                     },
                     coords={
-                    "ensemble": np.arange(ensemble_size),
-                    "time":     [ts0],
-                    "lat":      lat,
-                    "lon":      lon,
+                        "ensemble": np.arange(ensemble_size),
+                        "time": [ts0],
+                        "lat": lat,
+                        "lon": lon,
                     },
                 )
                 if not already_initialized:
-                    batch_ds.to_zarr(out_path, mode="w") # we overwrite files if the same output directory is used
+                    batch_ds.to_zarr(
+                        out_path, mode="w"
+                    )  # we overwrite files if the same output directory is used
                     already_initialized = True
                 else:
-                    batch_ds.to_zarr(out_path, mode="a", append_dim="time", consolidated=True)
+                    batch_ds.to_zarr(
+                        out_path, mode="a", append_dim="time", consolidated=True
+                    )
 
         print(f"[RANK {rank}] Batch {batch_id} done.")
     # Done

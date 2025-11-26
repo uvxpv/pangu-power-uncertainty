@@ -236,7 +236,6 @@ __C.REAL_WINDPARKS.DATA_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertai
 __C.REAL_WINDPARKS.TRAIN = ConfigNamespace()
 __C.REAL_WINDPARKS.TRAIN.START_TIME = "20210101"
 __C.REAL_WINDPARKS.TRAIN.END_TIME = "20211231"
-# TODO: change times back to correct times, currently only for uncertainty methods
 __C.REAL_WINDPARKS.TRAIN.FREQUENCY = "6h"  # can currently not be set below 24h, as we don't have the data for that, only when using the old era5 path
 
 __C.REAL_WINDPARKS.VAL = ConfigNamespace()
@@ -248,3 +247,74 @@ __C.REAL_WINDPARKS.TEST = ConfigNamespace()
 __C.REAL_WINDPARKS.TEST.START_TIME = "20230101"
 __C.REAL_WINDPARKS.TEST.END_TIME = "20231231"
 __C.REAL_WINDPARKS.TEST.FREQUENCY = "24h"
+
+# Uncertainty Approaches
+__C.UQ = ConfigNamespace()
+__C.UQ.SYNTH = ConfigNamespace()
+__C.UQ.REAL = ConfigNamespace()
+__C.UQ.SYNTH.MEAN_STDS_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/helpers/mean_stds_2019_2020_corrected.zarr"
+__C.UQ.REAL.MEAN_STDS_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/helpers/mean_stds_2022_corrected.zarr"
+
+# deterministic model paths used for initial condition perturbation
+# obtained via pangu-power-uncertainty/start_finetune_windparks.py or pangu-power-uncertainty/start_finetune_power.py
+__C.UQ.SYNTH.MODEL_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/Lucca_Upsample_Patch/24/models/best_model.pth"
+__C.UQ.REAL.MODEL_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/lora_ups_r16_from_ups/models/best_model.pth"
+
+# Gaussian Perturbation
+__C.UQ.GAUSSIAN = ConfigNamespace()
+__C.UQ.GAUSSIAN.OUTPUT_DIR = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/gaussian_noise"
+__C.UQ.GAUSSIAN.NUM_BATCHES = 1
+__C.UQ.GAUSSIAN.ENSEMBLE_SIZE = 5
+__C.UQ.GAUSSIAN.NOISE_SCALE = 0.1
+__C.UQ.GAUSSIAN.START_TIME = "20220101"
+__C.UQ.GAUSSIAN.END_TIME = "20221231"
+__C.UQ.GAUSSIAN.FREQUENCY = "24h"
+__C.UQ.GAUSSIAN.USE_WINDPARK_INDICES = False
+
+# Perlin Noise Perturbation
+__C.UQ.PERLIN = ConfigNamespace()
+__C.UQ.PERLIN.OUTPUT_DIR = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/perlin_noise"
+__C.UQ.PERLIN.NUM_BATCHES = 1
+__C.UQ.PERLIN.ENSEMBLE_SIZE = 5
+__C.UQ.PERLIN.NOISE_SCALE = 1
+__C.UQ.PERLIN.START_TIME = "20220101"
+__C.UQ.PERLIN.END_TIME = "20221231"
+__C.UQ.PERLIN.FREQUENCY = "24h"
+__C.UQ.PERLIN.USE_WINDPARK_INDICES = True
+
+# RFP: Random Field Perturbation
+__C.RFP = ConfigNamespace()
+__C.RFP.YEARS = [2018, 2019, 2020]  # years to sample from for RFP
+__C.RFP.WINDOW_DAYS = 20  # window size in days around target DOY for RFP sampling
+
+__C.UQ.RFP = ConfigNamespace()
+__C.UQ.RFP.OUTPUT_DIR = (
+    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/rfp"
+)
+__C.UQ.RFP.NUM_BATCHES = 1
+__C.UQ.RFP.ENSEMBLE_SIZE = 5
+__C.UQ.RFP.NOISE_SCALE = 1e8
+__C.UQ.RFP.START_TIME = "20220101"
+__C.UQ.RFP.END_TIME = "20221231"
+__C.UQ.RFP.FREQUENCY = "24h"
+__C.UQ.RFP.USE_WINDPARK_INDICES = True
+
+# IFS Perturbation
+__C.UQ.IFS = ConfigNamespace()
+__C.UQ.IFS.OUTPUT_DIR = (
+    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/ifs"
+)
+__C.UQ.IFS.NUM_BATCHES = 1
+__C.UQ.IFS.USE_WINDPARK_INDICES = True
+
+# Hyperparameter Search
+__C.UQ.HYPERPARAMETER_SEARCH = ConfigNamespace()
+__C.UQ.HYPERPARAMETER_SEARCH.OUTPUT_DIR = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/hyperparameter_search"
+__C.UQ.HYPERPARAMETER_SEARCH.NUM_BATCHES = 1
+__C.UQ.HYPERPARAMETER_SEARCH.ENSEMBLE_SIZE = 5
+__C.UQ.HYPERPARAMETER_SEARCH.NOISE_SCALES = [1e8]
+__C.UQ.HYPERPARAMETER_SEARCH.START_TIME = "20220101"
+__C.UQ.HYPERPARAMETER_SEARCH.END_TIME = "20221231"
+__C.UQ.HYPERPARAMETER_SEARCH.FREQUENCY = "24h"
+__C.UQ.HYPERPARAMETER_SEARCH.PERTURBATION_TYPE = "perlin"  # "gaussian", "perlin", "rfp"
+__C.UQ.HYPERPARAMETER_SEARCH.USE_WINDPARK_INDICES = False
