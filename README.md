@@ -54,7 +54,7 @@ pip install -r requirements.txt
 Install the ROCm wheels from the official PyTorch ROCm index:
 
 ```bash
-pip install --force-reinstall -v \
+pip install --force-reinstall --no-deps -v \
   "torch==2.5.0+rocm6.2" \
   "torchaudio==2.5.0+rocm6.2" \
   "torchvision==0.20.0+rocm6.2" \
@@ -97,6 +97,8 @@ python -c "import torch, pangu_power, uncertainty_approaches; print('Torch:', to
 ```
 
 You should see the ROCm PyTorch version printed without errors, e.g. `Torch: 2.5.0+rocm6.2`.
+Note: `requirements.txt` installs two additional dependencies (`perlin-numpy`, `isodisreg`)
+directly from their public GitHub repositories using PEP 508 URL syntax. 
 
 ---
 
