@@ -36,7 +36,7 @@ def create_single_windpark_dataloader(
     distributed: bool = True,
     use_new_era5_path: bool = True,
     # Loader params
-    num_workers: int = 0,
+    num_workers: int = 0,  # currently only works for 0, because of .zarr in dataset
     pin_memory: bool = True,
 ) -> data.DataLoader:
     """
@@ -133,7 +133,7 @@ def create_windpark_dataloaders(
 
     # Create datasets with proper date splits
     train_dataset = WindParkDataset(
-        filepath_era5=era5_path,
+        filepath_era5=cfg.ERA5_PATH,  # use the old era5 path here to allow for 6h frequency
         filepath_windpark=windpark_data_path,
         startDate=cfg.REAL_WINDPARKS.TRAIN.START_TIME,
         endDate=cfg.REAL_WINDPARKS.TRAIN.END_TIME,
