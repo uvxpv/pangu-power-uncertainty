@@ -173,7 +173,7 @@ def run_easyuq_gridwise(
         q_pred = pred.qpred(quantiles=quantiles)  # shape: (n_test_times, n_quantiles)
         pit_vals = pred.pit(y_test)
         print(
-            f"Successfully ran EasyUQ on grid point ({lat_idx}, {lon_idx}), {count} / {number_of_grid_points/10} grid points processed"
+            f"Successfully ran EasyUQ on grid point ({lat_idx}, {lon_idx}), {count} / {int(number_of_grid_points/10)} grid points processed"
         )
         return (
             exp.astype(np.float32),
@@ -377,33 +377,18 @@ def worker_batch(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--zarr_dir",
-        type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/real_data/lora_ups_r16_from_ups/Lucca_Upsample_Patch_1760622018.zarr",
-        help="Directory containing forecast zarr files",
-    )
-    parser.add_argument("--train_start_year", type=int, default=2022)
-    parser.add_argument("--train_end_year", type=int, default=2022)
-    parser.add_argument("--test_start_year", type=int, default=2023)
-    parser.add_argument("--test_end_year", type=int, default=2023)
-    parser.add_argument(
-        "--q_steps", type=float, default=0.01, help="Quantile steps for EasyUQ"
-    )
-    parser.add_argument(
-        "--output_dir",
-        type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/easyuq/real_data/easyuq_ups_r16_from_ups.zarr",
-        help="Output path for the Zarr file containing EasyUQ results",
-    )
-    parser.add_argument(
-        "--use_windpark_indices",
-        action="store_true",
-        default=True,
-        help="Use windpark indices instead of all valid LSM indices",
-    )
-
     args = parser.parse_args()
+
+    cfg_easyuq = cfg.UQ.EASYUQ
+
+    zarr_dir = cfg_easyuq.ZARR_DIR
+    train_start_year = cfg_easyuq.TRAIN_START_YEAR
+    train_end_year = cfg_easyuq.TRAIN_END_YEAR
+    test_start_year = cfg_easyuq.TEST_START_YEAR
+    test_end_year = cfg_easyuq.TEST_END_YEAR
+    q_steps = cfg_easyuq.Q_STEPS
+    output_dir = cfg_easyuq.OUTPUT_DIR
+    use_windpark_indices = cfg_easyuq.USE_WINDPARK_INDICES
     from isodisreg import (
         idr,
     )  # only import idr here to avoid sbatch issues when importing functions to other files.
@@ -418,11 +403,11 @@ if __name__ == "__main__":
         latitudes,
         longitudes,
     ) = load_zarr_data(
-        args.zarr_dir,
-        args.train_start_year,
-        args.train_end_year,
-        args.test_start_year,
-        args.test_end_year,
+        zarr_dir,
+        train_start_year,
+        train_end_year,
+        test_start_year,
+        test_end_year,
     )
     test_steps = len(time_test)
     results = np.zeros((3, test_steps, 721, 1440), dtype=np.float32)
@@ -443,12 +428,14 @@ if __name__ == "__main__":
     t1 = time.time()
 
     valid_lsm_indices = get_valid_lsm_indices(load_lsm_for_easyuq(device="cpu"))
-    if args.use_windpark_indices:
+    if use_windpark_indices:
         windpark_indices = get_valid_windpark_indices(
             xr.open_zarr(cfg.REAL_WINDPARKS.DATA_PATH)
         )
         grid_indices = list(set(windpark_indices) & set(valid_lsm_indices))
+        output_dir = os.path.join(output_dir, "real", f"EasyUQ_{int(time.time())}")
     else:
+        output_dir = os.path.join(output_dir, "synth", f"EasyUQ_{int(time.time())}")
         grid_indices = valid_lsm_indices
     number_of_grid_points = len(grid_indices)
     print(f"Running EasyUQ on {number_of_grid_points} grid points")
@@ -464,7 +451,7 @@ if __name__ == "__main__":
             forecasts_test,
             targets_test,
             batch,
-            args.q_steps,
+            q_steps,
             quantiles,
         )
         for batch in batches
@@ -506,9 +493,9 @@ if __name__ == "__main__":
 
     # write it out
     ds_uq.to_zarr(
-        args.output_dir,
+        output_dir,
         mode="w",
         consolidated=True,
     )
 
-    print(f"Saved EasyUQ results to {args.output_dir}")
+    print(f"Saved EasyUQ results to {output_dir}")
