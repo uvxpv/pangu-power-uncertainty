@@ -540,7 +540,7 @@ def main(rank: int, args: argparse.Namespace, local_rank: str) -> None:
         - dist: Whether distributed training is enabled
         - start_epoch: Starting epoch number (for resumption)
     local_rank : str
-        Local GPU rank on the current node (as string). Used to set CUDA device.
+        Local GPU rank on the current node (as string). Used to set CUDA device. -> identical to rank in single node training
 
     Returns
     -------

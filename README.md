@@ -1,64 +1,180 @@
-# pangu-power
+# pangu-power-uncertainty
 
-This repository adapts the [Pangu-Weather](https://github.com/198808xc/Pangu-Weather) model for wind power forecasting using [Parameter-Efficient Fine-Tuning (PEFT)](https://github.com/huggingface/peft) methods. The repository is forked from Shan Zhao implementation of Pangu-Weather: [Pangu-pytorch](https://github.com/zhaoshan2/pangu-pytorch).
+This repository contains the code on adapting the AI weather model **Pangu-Weather** to offshore wind power forecasting, includes a real data pipeline and extends it with several **uncertainty quantification (UQ)** methods (Gaussian, Perlin, RFP, …).
 
-**Note:** the `./notebooks`-folder contains code that is not part of the package itself. The notebooks were mostly used for exploring data and creating some visualizations. This code is not required for running the pangu_power package, but included for documentation purposes.
+- `pangu_power/`: deterministic model, training/finetuning, datasets, global config
+- `uncertainty_approaches/`: UQ methods that wrap deterministic models
+- `entsoe-data/`: scripts to download and build the real wind park dataset from ENTSO-E APIs
+- `helpers/`: utility scripts (e.g. mean/std computation, ERA5 helpers)
 
-## Wind Power Forecasting with AI Weather Models
+The code was **developed and tested on AMD GPUs with ROCm**.
 
-This project explores fine-tuning a global AI weather prediction model (AIWPM), specifically Pangu-Weather, to forecast wind power capacity factors across Europe. Three PEFT strategies are investigated: PatchRecovery, PowerConv, and LoRA.
-
-* **PatchRecovery:** Fine-tunes only the final model layer.
-* **PowerConv:** Adds convolutional layers to process wind speed outputs and translate them into wind power capacity factors.
-* **LoRA:** Applies low-rank adaptations to the transformer's linear layers.
-
-The results demonstrate the feasibility and potential of adapting AIWPMs for wind power forecasting.
+---
 
 ## Installation
-**Note:** This setup is specifically for ROCm-supported GPUs. If using a different setup, a different version of PyTorch may be required.
 
-Follow these steps to set up the environment:
+### Tested environment
 
-1. Install **Python 3.9.16**.
-2. Clone the repository:
-   ```sh
-   git clone https://github.com/EliasKng/pangu-power
-   ```
-3. Create a virtual environment:
-   ```sh
-   python3.9 -m venv venv_amd
-   ```
-4. Activate the virtual environment:
-   ```sh
-   source venv_amd/bin/activate
-   ```
-5. Install the required dependencies:
-   ```sh
-   pip install -r requirements.txt
-   ```
-6. Uninstall any existing versions of PyTorch:
-   ```sh
-   pip uninstall torch torchvision torchaudio
-   ```
-7. Install PyTorch with ROCm support:
-   ```sh
-   pip install --force-reinstall -v "torch==2.5.0+rocm6.2" "torchaudio==2.5.0+rocm6.2" "torchvision==0.20.0+rocm6.2" --index-url https://download.pytorch.org/whl/rocm6.2
-   ```
-8. Use something along the lines of ```torchrun --nproc_per_node=4 ~/pangu-power-uncertainty/start_finetune_power.py --dist``` depending on the node you are on. 
+- **OS:** Linux
+- **Python:** 3.9
+- **PyTorch:** 2.5.0 + ROCm 6.2 (`torch==2.5.0+rocm6.2`)
+- **GPU:** AMD ROCm-compatible
 
-Your environment should now be ready to run Pangu-PyTorch with ROCm support.
+Other PyTorch backends (CUDA, CPU-only) might work with suitable wheels from the official PyTorch website, but these setups are **not tested**.
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/uvxpv/pangu-power-uncertainty.git
+cd pangu-power-uncertainty
+````
+
+### 2. Create and activate a virtual environment
+
+Using `venv`:
+
+```bash
+python3.9 -m venv .venv
+source .venv/bin/activate
+```
+
+(You can use Conda/Mamba instead if you prefer.)
+
+### 3. Install Python dependencies (without PyTorch)
+
+`requirements.txt` contains all non-PyTorch dependencies (xarray, zarr, scikit-learn, timm, transformers, etc.).
+**It does not pin `torch`, `torchvision` or `torchaudio`.**
+
+```bash
+pip install -r requirements.txt
+```
+
+### 4. Install PyTorch with ROCm support
+
+Install the ROCm wheels from the official PyTorch ROCm index:
+
+```bash
+pip install --force-reinstall -v \
+  "torch==2.5.0+rocm6.2" \
+  "torchaudio==2.5.0+rocm6.2" \
+  "torchvision==0.20.0+rocm6.2" \
+  --index-url https://download.pytorch.org/whl/rocm6.2
+```
+
+If you previously installed a different PyTorch build in this environment, you can clean it up first with:
+
+```bash
+pip uninstall torch torchvision torchaudio
+```
+
+and then re-run the ROCm install command above.
+
+### 5. Install the project as a package (recommended)
+
+The repository includes a `pyproject.toml` so that `pangu_power` and `uncertainty_approaches` can be imported as proper Python packages (e.g. `from pangu_power...` inside `uncertainty_approaches`).
+
+From the repo root:
+
+```bash
+pip install -e .
+```
+
+This performs an editable install and makes imports like
+
+```python
+from pangu_power.training import ...
+from uncertainty_approaches.gaussian_noise import ...
+```
+
+work from anywhere in the environment.
+
+### 6. Sanity check
+
+Run a quick import test:
+
+```bash
+python -c "import torch, pangu_power, uncertainty_approaches; print('Torch:', torch.__version__)"
+```
+
+You should see the ROCm PyTorch version printed without errors, e.g. `Torch: 2.5.0+rocm6.2`.
+
+---
+
+## Repository structure (overview)
+
+* `pangu_power/`
+  Core Pangu-Weather model code, training/finetuning scripts, datasets, and the main configuration (`config.py`).
+
+* `uncertainty_approaches/`
+  Implementations of uncertainty methods (Gaussian noise, Perlin noise, RFP, …) that operate on deterministic models trained via `pangu_power`.
+
+* `entsoe-data/`
+  Scripts to query ENTSO-E API endpoints and build a combined wind park generation dataset (zarr) used by both `pangu_power` and `uncertainty_approaches`.
+
+* `helpers/`
+  Utility scripts, e.g. computing mean/standard deviations of variables for noise scaling, or building extended ERA5 datasets.
+
+* `notebooks/`
+  Jupyter notebooks for analysis and visualisation used in the thesis (plots, diagnostics, etc.).
+
+* `forecast_output/`, `ensemble_forecast_output/`
+  Default directories where deterministic and ensemble/UQ outputs are written.
+
+* Root scripts:
+
+  * `start_finetune_power.py` – finetune Pangu-Weather to power on synthetic data
+  * `start_finetune_windparks.py` – finetune on real wind park data
+  * `inference.py` – deterministic inference using a trained model
+
+Per-folder `README.md` files provide more details on how to use each component.
+
+---
+
+## Running deterministic training and inference
+
+### Finetuning on power (example)
+
+```bash
+torchrun --nproc_per_node=4 start_finetune_power.py --dist
+```
+
+### Finetuning on real wind parks (example)
+
+```bash
+torchrun --nproc_per_node=4 start_finetune_windparks.py --dist
+```
+
+### Deterministic inference
+
+```bash
+torchrun --nproc_per_node=4 inference.py --dist
+```
+
+Adjust `--nproc_per_node` to the number of GPUs on your node.
+Paths to data (IFS, ERA5, real wind parks, etc.) are configured in `pangu_power/config.py` and may need to be adapted to your system.
+
+---
+
+## Uncertainty approaches
+
+Uncertainty methods live in `uncertainty_approaches/` and operate on deterministic checkpoints produced by `pangu_power`.
+
+A typical workflow is:
+
+1. Train a deterministic model using one of the finetuning scripts.
+2. Run a UQ script (e.g. Gaussian noise, Perlin noise, RFP) that:
+
+   * loads the trained model,
+   * generates perturbed inputs / ensembles,
+   * writes ensemble forecasts to `ensemble_forecast_output/`.
+
+See `uncertainty_approaches/README.md` for method-specific instructions and example commands.
+
+---
 
 ## Data
-All required data for inference, training, and testing is stored on lsdf and correctly linked in `config.py`, therefore no further steps have to be taken here. For details on where the files are stored, see `config.py`.
-The original pangu-pytorch data can be found here: https://huggingface.co/datasets/zhaoshan/pangu_pytorch.
 
+The repository does **not** include raw ERA5/IFS or ENTSO-E data due to size and licensing.
 
-
-
-## Examples
-
-### PatchRecovery Forecast![Exemplary forecast of the PatchRecovery model](images/predictions/2018011000_power_patch_recovery_test10.png)
-
-### PowerConv Forecast![Exemplary PowerConv forecasts](images/predictions/2018011000_power_power_conv_test11_test10.png)
-
-### LoRA Forecast![Exemplary LoRA model forecast](images/predictions/2018011000_power_LoRA_MA_3_Test5.png)
+* ENTSO-E wind park generation data can be retrieved and preprocessed using the scripts in `entsoe-data/` (see its `README.md` for details).
+* Paths to processed datasets are configured in `pangu_power/config.py`.
