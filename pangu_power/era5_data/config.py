@@ -27,7 +27,7 @@ __C.PG_OUT_PATH = os.path.join(__C.GLOBAL.PATH, "result")
 assert __C.PG_OUT_PATH is not None
 
 __C.ERA5_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ec.era5/1959-2023_01_10-wb13-6h-1440x721.zarr"
-__C.ERA5_PATH_21_22_23 = "/home/hk-project-ftp/ls4711/era5_2021_2023_721x1440.zarr"
+__C.ERA5_PATH_21_22_23 = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ls4711/era5/era5_24h_2021_2023_721x1440.zarr"  # or use "/home/hk-project-ftp/ls4711/era5_2021_2023_721x1440.zarr"
 __C.POWER_PATH = (
     "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/om1434/offshore/offshore.zarr"
 )
@@ -168,15 +168,15 @@ __C.IFS_SURFACE_VARIABLES = ["MSL", "U10M", "V10M", "T2M"]
 # ***** Real Windpark Data *****
 __C.REAL_WINDPARKS = ConfigNamespace()
 __C.REAL_WINDPARKS.EXCLUDE_WINDPARKS = ["DONG001", "GYMOWL", "STATKRA1", "TKWFL"]
-__C.REAL_WINDPARKS.DATA_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs/combined/windparks_generation_2021_2023_combined.zarr"
+__C.REAL_WINDPARKS.DATA_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ls4711/real_data/windparks_generation_2021_2023_combined.zarr"  # or use "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs/combined/windparks_generation_2021_2023_combined.zarr"
 __C.REAL_WINDPARKS.TRAIN = ConfigNamespace()
 __C.REAL_WINDPARKS.TRAIN.START_TIME = "20210101"
 __C.REAL_WINDPARKS.TRAIN.END_TIME = "20211231"
 __C.REAL_WINDPARKS.TRAIN.FREQUENCY = "6h"  # can currently not be set below 24h, as we don't have the data for that, only when using the old era5 path
 
 __C.REAL_WINDPARKS.VAL = ConfigNamespace()
-__C.REAL_WINDPARKS.VAL.START_TIME = "20230101"
-__C.REAL_WINDPARKS.VAL.END_TIME = "20231231"
+__C.REAL_WINDPARKS.VAL.START_TIME = "20220101"
+__C.REAL_WINDPARKS.VAL.END_TIME = "20221231"
 __C.REAL_WINDPARKS.VAL.FREQUENCY = "24h"
 
 __C.REAL_WINDPARKS.TEST = ConfigNamespace()

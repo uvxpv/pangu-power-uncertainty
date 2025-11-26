@@ -4,7 +4,7 @@ This repository contains the code on adapting the AI weather model **Pangu-Weath
 
 - `pangu_power/`: deterministic model, training/finetuning, datasets, global config
 - `uncertainty_approaches/`: UQ methods that wrap deterministic models
-- `entsoe-data/`: scripts to download and build the real wind park dataset from ENTSO-E APIs
+- `entsoe-data/`: scripts to download and build the real wind park dataset
 - `helpers/`: utility scripts (e.g. mean/std computation, ERA5 helpers)
 
 The code was **developed and tested on AMD GPUs with ROCm**.
