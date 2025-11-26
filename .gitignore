@@ -38,9 +38,9 @@ uncertainty_approaches/easyuq/easyuq_pit.zarr/
 *.json
 *.xlsx
 *.xml
-entsoe-data/doi_10_5061_dryad_w6m905qzk__v20250417/README.md
-entsoe-data/JRC-PPDB-OPEN.ver1.0/CHANGELOG.txt
-entsoe-data/JRC-PPDB-OPEN.ver1.0/JRC117303_kjna29806enn.pdf
+entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/README.md
+entsoe_data/JRC-PPDB-OPEN.ver1.0/CHANGELOG.txt
+entsoe_data/JRC-PPDB-OPEN.ver1.0/JRC117303_kjna29806enn.pdf
 notebooks/figures/
 
 # Build/packaging artifacts

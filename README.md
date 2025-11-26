@@ -2,12 +2,24 @@
 
 This repository contains the code on adapting the AI weather model **Pangu-Weather** to offshore wind power forecasting, includes a real data pipeline and extends it with several **uncertainty quantification (UQ)** methods (Gaussian, Perlin, RFP, …).
 
-- `pangu_power/`: deterministic model, training/finetuning, datasets, global config
+- `pangu_power/`: **global config** (used in all folders), deterministic models, training/finetuning
 - `uncertainty_approaches/`: UQ methods that wrap deterministic models
-- `entsoe-data/`: scripts to download and build the real wind park dataset
+- `entsoe_data/`: scripts to download and build the real wind park dataset
 - `helpers/`: utility scripts (e.g. mean/std computation, ERA5 helpers)
 
 The code was **developed and tested on AMD GPUs with ROCm**.
+
+
+---
+
+## Origin / Upstream code
+
+This repository builds upon the code base from Elias König’s `pangu-power` repository and was originally forked from:
+
+- <https://github.com/EliasKng/pangu-power>  
+- Commit used as starting point: `70a1ae345000c7b550898705c0d6a293ca227a28`
+
+The present repository extends that code with PEFT-based finetuning to real wind power data and additional uncertainty quantification methods.
 
 ---
 
@@ -110,8 +122,8 @@ directly from their public GitHub repositories using PEP 508 URL syntax.
 * `uncertainty_approaches/`
   Implementations of uncertainty methods (Gaussian noise, Perlin noise, RFP, …) that operate on deterministic models trained via `pangu_power`.
 
-* `entsoe-data/`
-  Scripts to query ENTSO-E API endpoints and build a combined wind park generation dataset (zarr) used by both `pangu_power` and `uncertainty_approaches`.
+* `entsoe_data/`
+  Scripts to query ENTSO-E and BMRS API endpoints and build a combined wind park generation dataset (zarr) used by both `pangu_power` and `uncertainty_approaches`.
 
 * `helpers/`
   Utility scripts, e.g. computing mean/standard deviations of variables for noise scaling, or building extended ERA5 datasets.
@@ -124,15 +136,15 @@ directly from their public GitHub repositories using PEP 508 URL syntax.
 
 * Root scripts:
 
-  * `start_finetune_power.py` – finetune Pangu-Weather to power on synthetic data
+  * `start_finetune_power.py` – finetune PEFT-based Pangu-Weather to power on synthetic data
   * `start_finetune_windparks.py` – finetune on real wind park data
-  * `inference.py` – deterministic inference using a trained model
+  * `inference.py` – deterministic inference using a trained model obtained by one of the above
 
 Per-folder `README.md` files provide more details on how to use each component.
 
 ---
 
-## Running deterministic training and inference
+## Running deterministic training and inference (look into the other `README.md` files before)
 
 ### Finetuning on power (example)
 
@@ -153,7 +165,7 @@ torchrun --nproc_per_node=4 inference.py --dist
 ```
 
 Adjust `--nproc_per_node` to the number of GPUs on your node.
-Paths to data (IFS, ERA5, real wind parks, etc.) are configured in `pangu_power/config.py` and may need to be adapted to your system.
+Paths to data (IFS, ERA5, real wind parks, etc.) are configured in `pangu_power/config.py` and may need to be adapted to your system or user.
 
 ---
 
@@ -178,5 +190,5 @@ See `uncertainty_approaches/README.md` for method-specific instructions and exam
 
 The repository does **not** include raw ERA5/IFS or ENTSO-E data due to size and licensing.
 
-* ENTSO-E wind park generation data can be retrieved and preprocessed using the scripts in `entsoe-data/` (see its `README.md` for details).
+* ENTSO-E wind park generation data can be retrieved and preprocessed using the scripts in `entsoe_data/` (see its `README.md` for details).
 * Paths to processed datasets are configured in `pangu_power/config.py`.

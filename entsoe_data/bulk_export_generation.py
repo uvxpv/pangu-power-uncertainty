@@ -22,7 +22,7 @@ Requirements
 """
 
 ########################################
-# currently nan values are inside the stored zarr, that need to be handled later 
+# currently nan values are inside the stored zarr, that need to be handled later
 ########################################
 
 from __future__ import annotations
@@ -50,8 +50,9 @@ from urllib.parse import urlencode
 # Token loading
 # -----------------------------
 
+
 def get_entsoe_token() -> Optional[str]:
-    load_dotenv() 
+    load_dotenv()
     API_KEY = os.getenv("ENTSOE_TOKEN")
     return API_KEY
 
@@ -59,6 +60,7 @@ def get_entsoe_token() -> Optional[str]:
 # -----------------------------
 # A95 parsing: Configuration_MarketDocument
 # -----------------------------
+
 
 def parse_config_marketdoc(xml_text: str) -> pd.DataFrame:
     """Parse an ENTSO-E Configuration_MarketDocument (A95) into a flat DataFrame."""
@@ -79,8 +81,12 @@ def parse_config_marketdoc(xml_text: str) -> pd.DataFrame:
         if psr is None:
             continue
         psr_type = psr.findtext("ns:psrType", namespaces=ns)
-        hv_limit = psr.findtext("ns:production_PowerSystemResources.highVoltageLimit", namespaces=ns)
-        plant_nominal = psr.findtext("ns:nominalIP_PowerSystemResources.nominalP", namespaces=ns)
+        hv_limit = psr.findtext(
+            "ns:production_PowerSystemResources.highVoltageLimit", namespaces=ns
+        )
+        plant_nominal = psr.findtext(
+            "ns:nominalIP_PowerSystemResources.nominalP", namespaces=ns
+        )
 
         for unit in psr.findall("ns:GeneratingUnit_PowerSystemResources", ns):
             unit_mrid = unit.findtext("ns:mRID", namespaces=ns)
@@ -98,7 +104,9 @@ def parse_config_marketdoc(xml_text: str) -> pd.DataFrame:
                     "resource_location": res_loc,
                     "psrType": psr_type,
                     "plant_highVoltage_kV": float(hv_limit) if hv_limit else np.nan,
-                    "plant_nominal_MW": float(plant_nominal) if plant_nominal else np.nan,
+                    "plant_nominal_MW": (
+                        float(plant_nominal) if plant_nominal else np.nan
+                    ),
                     "unit_mRID": unit_mrid,
                     "unit_name": unit_name,
                     "unit_nominal_MW": float(unit_nominal) if unit_nominal else np.nan,
@@ -112,22 +120,22 @@ def parse_config_marketdoc(xml_text: str) -> pd.DataFrame:
 # Generation aggregation helpers
 # -----------------------------
 
+
 def build_unit_to_resource_map(df_units: pd.DataFrame) -> Dict[str, str]:
-    df = (
-        df_units[["unit_mRID", "resource_mRID"]]
-        .dropna()
-        .drop_duplicates()
-        .astype(str)
-    )
+    df = df_units[["unit_mRID", "resource_mRID"]].dropna().drop_duplicates().astype(str)
     return dict(zip(df["unit_mRID"], df["resource_mRID"]))
 
 
-def aggregate_to_plant(gen_df: pd.DataFrame, unit_to_resource: Dict[str, str]) -> pd.DataFrame:
+def aggregate_to_plant(
+    gen_df: pd.DataFrame, unit_to_resource: Dict[str, str]
+) -> pd.DataFrame:
     """Aggregate generation with columns (area, name, resolution, eic) to columns resource_mRID.
     Drops unknown EICs that cannot be mapped to a plant.
     """
     if not isinstance(gen_df.columns, pd.MultiIndex) or gen_df.columns.nlevels < 4:
-        raise ValueError("Expected gen_df.columns to be a 4-level MultiIndex (area, name, resolution, eic)")
+        raise ValueError(
+            "Expected gen_df.columns to be a 4-level MultiIndex (area, name, resolution, eic)"
+        )
 
     eic_codes = [str(t[-1]) for t in gen_df.columns]
     target_resource = [unit_to_resource.get(eic) for eic in eic_codes]
@@ -163,7 +171,9 @@ def safe_sleep(seconds: float) -> None:
         raise
 
 
-def daterange_chunks(start: pd.Timestamp, end: pd.Timestamp, chunk_days: int) -> Iterable[Tuple[pd.Timestamp, pd.Timestamp]]:
+def daterange_chunks(
+    start: pd.Timestamp, end: pd.Timestamp, chunk_days: int
+) -> Iterable[Tuple[pd.Timestamp, pd.Timestamp]]:
     cur = start
     delta = pd.Timedelta(days=chunk_days)
     while cur < end:
@@ -172,7 +182,9 @@ def daterange_chunks(start: pd.Timestamp, end: pd.Timestamp, chunk_days: int) ->
         cur = nxt
 
 
-def read_coords_frame(path: Optional[Path], unit_col: str, lat_col: str, lon_col: str) -> Optional[pd.DataFrame]:
+def read_coords_frame(
+    path: Optional[Path], unit_col: str, lat_col: str, lon_col: str
+) -> Optional[pd.DataFrame]:
     if path is None:
         return None
     ext = path.suffix.lower()
@@ -184,17 +196,26 @@ def read_coords_frame(path: Optional[Path], unit_col: str, lat_col: str, lon_col
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise ValueError(f"Missing columns in coordinates file {path}: {missing}")
-    df = df.rename(columns={unit_col: "unit_mRID", lat_col: "latitude", lon_col: "longitude"})
-    df["unit_mRID"] = df["unit_mRID"].astype(str).str.strip().str.replace("'", "") # remove ' from unit_mRID
+    df = df.rename(
+        columns={unit_col: "unit_mRID", lat_col: "latitude", lon_col: "longitude"}
+    )
+    df["unit_mRID"] = (
+        df["unit_mRID"].astype(str).str.strip().str.replace("'", "")
+    )  # remove ' from unit_mRID
     return df
 
 
-def build_plant_catalog(df_units: pd.DataFrame, coords_df: Optional[pd.DataFrame]) -> pd.DataFrame:
+def build_plant_catalog(
+    df_units: pd.DataFrame, coords_df: Optional[pd.DataFrame]
+) -> pd.DataFrame:
     # Per-plant aggregation
     plant_units_map = (
         df_units.groupby(["resource_mRID", "resource_name"], dropna=False)
         .agg(
-            unit_mRIDs=("unit_mRID", lambda s: sorted(pd.Series(s).dropna().astype(str).unique().tolist())),
+            unit_mRIDs=(
+                "unit_mRID",
+                lambda s: sorted(pd.Series(s).dropna().astype(str).unique().tolist()),
+            ),
             num_units=("unit_mRID", lambda s: pd.Series(s).dropna().nunique()),
             plant_nominal_MW=("plant_nominal_MW", "first"),
             sum_unit_nominal_MW=("unit_nominal_MW", "sum"),
@@ -206,16 +227,23 @@ def build_plant_catalog(df_units: pd.DataFrame, coords_df: Optional[pd.DataFrame
     )
 
     if coords_df is not None:
-        units_with_coords = (
-            df_units[["resource_mRID", "resource_name", "unit_mRID"]]
-            .merge(coords_df[["unit_mRID", "latitude", "longitude"]], on="unit_mRID", how="left")
+        units_with_coords = df_units[
+            ["resource_mRID", "resource_name", "unit_mRID"]
+        ].merge(
+            coords_df[["unit_mRID", "latitude", "longitude"]],
+            on="unit_mRID",
+            how="left",
         )
         plant_coords = (
-            units_with_coords.groupby(["resource_mRID", "resource_name"], dropna=False)[["latitude", "longitude"]]
+            units_with_coords.groupby(["resource_mRID", "resource_name"], dropna=False)[
+                ["latitude", "longitude"]
+            ]
             .mean(numeric_only=True)
             .reset_index()
         )
-        plant_units_map = plant_units_map.merge(plant_coords, on=["resource_mRID", "resource_name"], how="left")
+        plant_units_map = plant_units_map.merge(
+            plant_coords, on=["resource_mRID", "resource_name"], how="left"
+        )
 
     return plant_units_map
 
@@ -248,7 +276,9 @@ def append_or_init_zarr(
         # Drop duplicate timestamps within the chunk (keep the last occurrence)
         if getattr(gen_aligned.index, "duplicated", None) is not None:
             gen_aligned = gen_aligned.loc[~gen_aligned.index.duplicated(keep="last")]
-        time_coord = pd.to_datetime(gen_aligned.index).tz_convert("UTC").tz_localize(None)
+        time_coord = (
+            pd.to_datetime(gen_aligned.index).tz_convert("UTC").tz_localize(None)
+        )
 
         ds_chunk = xr.Dataset(
             {
@@ -261,23 +291,33 @@ def append_or_init_zarr(
         )
         # Attach attrs
         ds_chunk.attrs.update(attrs)
-        ds_chunk["generation_MW"].attrs.update({"units": "MW", "long_name": "Wind power generation"})
+        ds_chunk["generation_MW"].attrs.update(
+            {"units": "MW", "long_name": "Wind power generation"}
+        )
 
         # First write: include static per-plant metadata variables
         if {"latitude", "longitude"}.issubset(plants_meta.columns):
             ds_chunk["latitude"] = xr.DataArray(
-                plants_meta["latitude"].values, coords={"resource_mRID": resource_ids}, dims=["resource_mRID"]
+                plants_meta["latitude"].values,
+                coords={"resource_mRID": resource_ids},
+                dims=["resource_mRID"],
             )
             ds_chunk["longitude"] = xr.DataArray(
-                plants_meta["longitude"].values, coords={"resource_mRID": resource_ids}, dims=["resource_mRID"]
+                plants_meta["longitude"].values,
+                coords={"resource_mRID": resource_ids},
+                dims=["resource_mRID"],
             )
         if "resource_name" in plants_meta.columns:
             ds_chunk["plant_name"] = xr.DataArray(
-                plants_meta["resource_name"].values, coords={"resource_mRID": resource_ids}, dims=["resource_mRID"]
+                plants_meta["resource_name"].values,
+                coords={"resource_mRID": resource_ids},
+                dims=["resource_mRID"],
             )
         if "plant_nominal_MW" in plants_meta.columns:
             ds_chunk["nominal_capacity_MW"] = xr.DataArray(
-                plants_meta["plant_nominal_MW"].values, coords={"resource_mRID": resource_ids}, dims=["resource_mRID"]
+                plants_meta["plant_nominal_MW"].values,
+                coords={"resource_mRID": resource_ids},
+                dims=["resource_mRID"],
             )
 
         ds_chunk.to_zarr(zarr_path, mode="w", consolidated=True)
@@ -303,7 +343,12 @@ def append_or_init_zarr(
         existing_times = pd.to_datetime(ds_existing.indexes["time"]).tz_localize(None)
     except Exception:
         existing_times = pd.to_datetime(ds_existing["time"].values).tz_localize(None)
-    mask_new = ~pd.to_datetime(gen_aligned.index).tz_convert("UTC").tz_localize(None).isin(existing_times)
+    mask_new = (
+        ~pd.to_datetime(gen_aligned.index)
+        .tz_convert("UTC")
+        .tz_localize(None)
+        .isin(existing_times)
+    )
     gen_aligned = gen_aligned.loc[mask_new]
     if gen_aligned.empty:
         return
@@ -318,7 +363,9 @@ def append_or_init_zarr(
             )
         }
     )
-    ds_chunk[["generation_MW"]].to_zarr(zarr_path, mode="a", append_dim="time", consolidated=True)
+    ds_chunk[["generation_MW"]].to_zarr(
+        zarr_path, mode="a", append_dim="time", consolidated=True
+    )
 
 
 def polite_request_with_retries(
@@ -338,7 +385,9 @@ def polite_request_with_retries(
                 raise
             return None
         except Exception as exc:  # pragma: no cover
-            print(f"Connection Error (attempt {attempt}/{max_retries}): {type(exc).__name__}: {exc}")
+            print(
+                f"Connection Error (attempt {attempt}/{max_retries}): {type(exc).__name__}: {exc}"
+            )
             if attempt >= max_retries:
                 print(f"Max retries ({max_retries}) exceeded. Giving up.")
                 raise
@@ -357,6 +406,7 @@ def direct_request(params):
     response = requests.request("GET", url, headers=headers, data=payload)
     return response
 
+
 def export_zone_psr(
     client: EntsoePandasClient,
     zone: str,
@@ -374,8 +424,8 @@ def export_zone_psr(
         "biddingZone_Domain": zone,
         "BusinessType": "B11",
         "PsrType": psr,
-        "implementation_DateAndOrTime": '2025-01-01',
-         # end.strftime("%Y-%m-%d"),
+        "implementation_DateAndOrTime": "2025-01-01",
+        # end.strftime("%Y-%m-%d"),
     }
     xml_response = polite_request_with_retries(
         direct_request,
@@ -391,13 +441,17 @@ def export_zone_psr(
     plant_catalog = build_plant_catalog(df_units, coords_df)
 
     # Filter to only plants that have coordinates if provided
-    if coords_df is not None and {"latitude", "longitude"}.issubset(plant_catalog.columns):
-        plant_catalog_filtered = plant_catalog.dropna(subset=["latitude", "longitude"]).copy()
+    if coords_df is not None and {"latitude", "longitude"}.issubset(
+        plant_catalog.columns
+    ):
+        plant_catalog_filtered = plant_catalog.dropna(
+            subset=["latitude", "longitude"]
+        ).copy()
     else:
         plant_catalog_filtered = plant_catalog.copy()
 
     # Output paths
-    base_dir = out_dir / zone / psr
+    base_dir = out_dir / zone / psr / "test"
     base_dir.mkdir(parents=True, exist_ok=True)
     catalog_path = base_dir / "plant_catalog.csv"
     zarr_path = base_dir / "generation.zarr"
@@ -413,7 +467,9 @@ def export_zone_psr(
         "description": "Generation per plant (aggregated to resource_mRID)",
     }
 
-    for chunk_start, chunk_end in tqdm(list(daterange_chunks(start, end, chunk_days)), desc=f"{zone}/{psr}"):
+    for chunk_start, chunk_end in tqdm(
+        list(daterange_chunks(start, end, chunk_days)), desc=f"{zone}/{psr}"
+    ):
         # Query generation
         gen_raw = polite_request_with_retries(
             client.query_generation_per_plant,
@@ -432,7 +488,9 @@ def export_zone_psr(
             continue
 
         # Filter to plants that have coordinates (if provided)
-        keep_plants = set(plant_catalog_filtered["resource_mRID"]) & set(gen_agg.columns)
+        keep_plants = set(plant_catalog_filtered["resource_mRID"]) & set(
+            gen_agg.columns
+        )
         if not keep_plants:
             continue
         gen_agg = gen_agg.loc[:, sorted(keep_plants)]
@@ -445,19 +503,65 @@ def export_zone_psr(
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Bulk export ENTSO-E generation per plant to Zarr")
-    p.add_argument("--zones", nargs="+", default="10YBE----------2", help="One or more bidding zone EIC codes, e.g. 10YGB----------A")
-    p.add_argument("--psr", nargs="+", default=["B18"], help="PSR types, B18 (offshore wind) or B19 (onshore wind) or both")
+    p = argparse.ArgumentParser(
+        description="Bulk export ENTSO-E generation per plant to Zarr"
+    )
+    p.add_argument(
+        "--zones",
+        nargs="+",
+        default="10YBE----------2",
+        help="One or more bidding zone EIC codes, e.g. 10YGB----------A",
+    )
+    p.add_argument(
+        "--psr",
+        nargs="+",
+        default=["B18"],
+        help="PSR types, B18 (offshore wind) or B19 (onshore wind) or both",
+    )
     p.add_argument("--start", default="2021-01-01", help="Start date YYYY-MM-DD (UTC)")
-    p.add_argument("--end", default="2024-01-01", help="End date YYYY-MM-DD (UTC)")
-    p.add_argument("--chunk-days", type=int, default=100, help="Chunk size in days for API queries")
-    p.add_argument("--sleep-sec", type=float, default=2.0, help="Sleep seconds between API calls (politeness)")
-    p.add_argument("--out-dir", type=Path, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs", help="Output base directory for Zarr stores")
-    p.add_argument("--excel-on", type=Path, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/locations/model_output_onshore_turbineinfo.xlsx", help="Optional Excel/CSV with coordinates keyed by unit id")
-    p.add_argument("--excel-off", type=Path, default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/locations/modeloutput_offshore_turbineinfo.xlsx", help="Optional Excel/CSV with coordinates keyed by unit id")
-    p.add_argument("--excel-unit-col", default="GenUnitEIC", help="Column name in coordinates file for unit ID")
-    p.add_argument("--excel-lat-col", default="lat", help="Latitude column name in coordinates file")
-    p.add_argument("--excel-lon-col", default="lon", help="Longitude column name in coordinates file")
+    p.add_argument("--end", default="2021-01-03", help="End date YYYY-MM-DD (UTC)")
+    p.add_argument(
+        "--chunk-days", type=int, default=100, help="Chunk size in days for API queries"
+    )
+    p.add_argument(
+        "--sleep-sec",
+        type=float,
+        default=2.0,
+        help="Sleep seconds between API calls (politeness)",
+    )
+    p.add_argument(
+        "--out-dir",
+        type=Path,
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe_data/outputs",
+        help="Output base directory for Zarr stores",
+    )
+    p.add_argument(
+        "--excel-on",
+        type=Path,
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe_data/locations/model_output_onshore_turbineinfo.xlsx",
+        help="Optional Excel/CSV with coordinates keyed by unit id",
+    )
+    p.add_argument(
+        "--excel-off",
+        type=Path,
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe_data/locations/modeloutput_offshore_turbineinfo.xlsx",
+        help="Optional Excel/CSV with coordinates keyed by unit id",
+    )
+    p.add_argument(
+        "--excel-unit-col",
+        default="GenUnitEIC",
+        help="Column name in coordinates file for unit ID",
+    )
+    p.add_argument(
+        "--excel-lat-col",
+        default="lat",
+        help="Latitude column name in coordinates file",
+    )
+    p.add_argument(
+        "--excel-lon-col",
+        default="lon",
+        help="Longitude column name in coordinates file",
+    )
     return p.parse_args(argv)
 
 
@@ -472,7 +576,10 @@ def main(argv: Optional[List[str]] = None) -> None:
 
     token = get_entsoe_token()
     if not token:
-        print("No ENTSO-E token found. Set ENTSOE_API_TOKEN in environment or .env", file=sys.stderr)
+        print(
+            "No ENTSO-E token found. Set ENTSOE_API_TOKEN in environment or .env",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     client = EntsoePandasClient(api_key=token)
@@ -480,9 +587,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     coords_df_off = None
     coords_df_on = None
     if args.excel_off is not None:
-        coords_df_off = read_coords_frame(args.excel_off, args.excel_unit_col, args.excel_lat_col, args.excel_lon_col)
+        coords_df_off = read_coords_frame(
+            args.excel_off, args.excel_unit_col, args.excel_lat_col, args.excel_lon_col
+        )
     if args.excel_on is not None:
-        coords_df_on = read_coords_frame(args.excel_on, args.excel_unit_col, args.excel_lat_col, args.excel_lon_col)
+        coords_df_on = read_coords_frame(
+            args.excel_on, args.excel_unit_col, args.excel_lat_col, args.excel_lon_col
+        )
 
     # for zone in args.zones:
     for psr in args.psr:
@@ -505,7 +616,5 @@ def main(argv: Optional[List[str]] = None) -> None:
         )
 
 
-if __name__ == "__main__": 
+if __name__ == "__main__":
     main()
-
-

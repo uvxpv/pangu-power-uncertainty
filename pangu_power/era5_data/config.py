@@ -168,7 +168,7 @@ __C.IFS_SURFACE_VARIABLES = ["MSL", "U10M", "V10M", "T2M"]
 # ***** Real Windpark Data *****
 __C.REAL_WINDPARKS = ConfigNamespace()
 __C.REAL_WINDPARKS.EXCLUDE_WINDPARKS = ["DONG001", "GYMOWL", "STATKRA1", "TKWFL"]
-__C.REAL_WINDPARKS.DATA_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ls4711/real_data/windparks_generation_2021_2023_combined.zarr"  # or use "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs/combined/windparks_generation_2021_2023_combined.zarr"
+__C.REAL_WINDPARKS.DATA_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ls4711/real_data/windparks_generation_2021_2023_combined.zarr"  # or use "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe_data/outputs/combined/windparks_generation_2021_2023_combined.zarr"
 __C.REAL_WINDPARKS.TRAIN = ConfigNamespace()
 __C.REAL_WINDPARKS.TRAIN.START_TIME = "20210101"
 __C.REAL_WINDPARKS.TRAIN.END_TIME = "20211231"

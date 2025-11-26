@@ -24,13 +24,13 @@ import xarray as xr
 
 # Default inputs provided by the user
 DEFAULT_INPUTS: List[str] = [
-    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/doi_10_5061_dryad_w6m905qzk__v20250417/windparks_generation.zarr",
-    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs/10Y1001A1001A796/B18/generation.zarr",
-    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs/10YBE----------2/B18/generation.zarr",
+    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/windparks_generation.zarr",
+    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe_data/outputs/10Y1001A1001A796/B18/generation.zarr",
+    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe_data/outputs/10YBE----------2/B18/generation.zarr",
 ]
 
 DEFAULT_OUTPUT: str = (
-    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe-data/outputs/combined/"
+    "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/entsoe_data/outputs/combined/"
     "windparks_generation_2021_2023_combined.zarr"
 )
 
@@ -94,7 +94,9 @@ def _union_times(datasets: List[xr.Dataset]) -> pd.DatetimeIndex:
     return t_union.sort_values()
 
 
-def _coalesce_duplicate_resource_ids(ds_concat: xr.Dataset, rid_dim: str = "resource_mRID") -> xr.Dataset:
+def _coalesce_duplicate_resource_ids(
+    ds_concat: xr.Dataset, rid_dim: str = "resource_mRID"
+) -> xr.Dataset:
     """
     Coalesce duplicate entries along rid_dim by taking the first non-NaN
     values across duplicates for each variable using positional indexing.
@@ -125,7 +127,11 @@ def _coalesce_duplicate_resource_ids(ds_concat: xr.Dataset, rid_dim: str = "reso
         for pos in positions[1:]:
             merged = merged.combine_first(ds_concat.isel({rid_dim: pos}))
         # Determine the output label
-        label = key[1] if isinstance(key, tuple) and key and key[0] == "__missing__" else key
+        label = (
+            key[1]
+            if isinstance(key, tuple) and key and key[0] == "__missing__"
+            else key
+        )
         out_labels.append(label)
         merged = merged.expand_dims({rid_dim: [label]})
         coalesced_list.append(merged)
@@ -154,6 +160,7 @@ def _sanitize_for_zarr(ds: xr.Dataset, rid_dim: str = "resource_mRID") -> xr.Dat
             # Compute in-memory if it is a dask array to avoid object dtypes in zarr
             try:
                 from dask.array import Array as DaskArray  # type: ignore
+
                 is_dask = isinstance(cval.data, DaskArray)
             except Exception:
                 is_dask = False
@@ -181,20 +188,36 @@ def _sanitize_for_zarr(ds: xr.Dataset, rid_dim: str = "resource_mRID") -> xr.Dat
             # Compute if dask-backed
             try:
                 from dask.array import Array as DaskArray  # type: ignore
+
                 if isinstance(da.data, DaskArray):
                     da = da.compute()
             except Exception:
                 pass
             # Heuristic: if the variable name suggests categorical/text (e.g., names/ids), keep as string
             name_hint = str(safe_name).lower() if isinstance(safe_name, str) else ""
-            if any(hint in name_hint for hint in ["name", "names", "id", "mrid", "plant", "label", "unit", "country", "region"]):
+            if any(
+                hint in name_hint
+                for hint in [
+                    "name",
+                    "names",
+                    "id",
+                    "mrid",
+                    "plant",
+                    "label",
+                    "unit",
+                    "country",
+                    "region",
+                ]
+            ):
                 da_str = da.astype(str)
                 da_str.data = np.asarray(da_str.data, dtype="U")
                 fixed_vars[safe_name] = da_str
             else:
                 # Try numeric first; if it fails, store as unicode strings
                 try:
-                    da_num = xr.apply_ufunc(pd.to_numeric, da, kwargs={"errors": "coerce"})
+                    da_num = xr.apply_ufunc(
+                        pd.to_numeric, da, kwargs={"errors": "coerce"}
+                    )
                     fixed_vars[safe_name] = da_num.astype("float32")
                 except Exception:
                     da_str = da.astype(str)
@@ -226,7 +249,9 @@ def _clear_chunk_encodings(ds: xr.Dataset) -> xr.Dataset:
     return ds
 
 
-def combine_stores(input_paths: List[str], output_path: str, overwrite: bool = False) -> None:
+def combine_stores(
+    input_paths: List[str], output_path: str, overwrite: bool = False
+) -> None:
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
     datasets: List[xr.Dataset] = []
@@ -238,7 +263,9 @@ def combine_stores(input_paths: List[str], output_path: str, overwrite: bool = F
         datasets.append(ds)
 
     if not datasets:
-        raise RuntimeError("No valid Zarr datasets could be opened from the given inputs.")
+        raise RuntimeError(
+            "No valid Zarr datasets could be opened from the given inputs."
+        )
 
     # Build union of times and reindex to ensure NaN where missing
     union_times = _union_times(datasets)
@@ -270,7 +297,9 @@ def combine_stores(input_paths: List[str], output_path: str, overwrite: bool = F
     try:
         for coord_name in ["latitude", "longitude", "time", "resource_mRID"]:
             if coord_name in combined.coords:
-                combined = combined.assign_coords({coord_name: np.asarray(combined.coords[coord_name].values)})
+                combined = combined.assign_coords(
+                    {coord_name: np.asarray(combined.coords[coord_name].values)}
+                )
     except Exception:
         pass
 
@@ -289,10 +318,12 @@ def combine_stores(input_paths: List[str], output_path: str, overwrite: bool = F
         pass
 
     # Attach provenance
-    combined = combined.assign_attrs({
-        "combined_from": input_paths,
-        "note": "Combined by concatenating over resource_mRID and coalescing duplicates; times are unioned.",
-    })
+    combined = combined.assign_attrs(
+        {
+            "combined_from": input_paths,
+            "note": "Combined by concatenating over resource_mRID and coalescing duplicates; times are unioned.",
+        }
+    )
 
     # Write output
     if os.path.exists(output_path):
@@ -302,6 +333,7 @@ def combine_stores(input_paths: List[str], output_path: str, overwrite: bool = F
             )
         # Remove existing store for a clean write
         import shutil
+
         shutil.rmtree(output_path)
 
     combined.to_zarr(output_path, mode="w")
@@ -309,6 +341,7 @@ def combine_stores(input_paths: List[str], output_path: str, overwrite: bool = F
     # Try to consolidate metadata for faster reads (optional)
     try:
         import zarr  # type: ignore
+
         zarr.consolidate_metadata(output_path)
     except Exception:
         pass
@@ -317,7 +350,9 @@ def combine_stores(input_paths: List[str], output_path: str, overwrite: bool = F
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Combine wind park generation Zarr datasets")
+    parser = argparse.ArgumentParser(
+        description="Combine wind park generation Zarr datasets"
+    )
     parser.add_argument(
         "--inputs",
         nargs="+",
@@ -340,5 +375,3 @@ def parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     args = parse_args()
     combine_stores(args.inputs, args.output, overwrite=args.overwrite)
-
-
