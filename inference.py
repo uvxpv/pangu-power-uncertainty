@@ -93,7 +93,7 @@ def main():
     device = torch.device(f"cuda:{local_rank}")
     torch.cuda.set_device(device)
 
-    model = torch.load(args.model_path, map_location=device)
+    model = torch.load(args.model_path, map_location=device, weights_only=False)
     if args.dist:
         model = DDP(model, device_ids=[local_rank])
 

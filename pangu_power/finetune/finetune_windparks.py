@@ -324,7 +324,9 @@ def main_windpark(
     if cfg.POWER.USE_CHECKPOINT:
         # TODO: check this again as https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html
         # says one should load the scheduler first
-        checkpoint = torch.load(cfg.POWER.CHECKPOINT, map_location=device)
+        checkpoint = torch.load(
+            cfg.POWER.CHECKPOINT, map_location=device, weights_only=False
+        )
         if isinstance(checkpoint, dict) and all(
             k in checkpoint for k in ("optimizer", "lr_scheduler")
         ):

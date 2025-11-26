@@ -63,7 +63,7 @@ if __name__ == "__main__":
         model_path = cfg.UQ.SYNTH.MODEL_PATH
         output_dir = os.path.join(output_dir, "synth")
 
-    model = torch.load(model_path, map_location=device)
+    model = torch.load(model_path, map_location=device, weights_only=False)
     if args.dist:
         model = DDP(model, device_ids=[local_rank])
 
