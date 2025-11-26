@@ -5,7 +5,6 @@ Subset a Zarr store by year and save to:
 """
 
 import argparse
-import os
 import sys
 from pathlib import Path
 

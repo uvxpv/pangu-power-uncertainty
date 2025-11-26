@@ -180,7 +180,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--output_path",
         type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/gaussian_pertubation/mean_stds_2019_2020_corrected.zarr",
+        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/helpers/mean_stds_2019_2020_corrected.zarr",
         help="Output path for zarr file",
     )
 
@@ -194,6 +194,4 @@ if __name__ == "__main__":
     print(f"Output path: {args.output_path}")
     print("=" * 60)
 
-    calculate_mean_stds(
-        args.era5_path, args.years, args.output_path
-    )  # TODO: change to args.year
+    calculate_mean_stds(args.era5_path, args.years, args.output_path)

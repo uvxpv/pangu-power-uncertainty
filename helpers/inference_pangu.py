@@ -9,11 +9,35 @@ import torch
 from pangu_power.era5_data.config import cfg
 import os
 
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output_dir", type=str, default="/home/hk-project-ftp/ls4711/pangu_outputs", help="Directory to save pangu outputs")
+    parser.add_argument(
+        "--output_dir",
+        type=str,
+        default="/home/hk-project-ftp/ls4711/pangu_outputs",
+        help="Directory to save pangu outputs",
+    )
     parser.add_argument("--dist", action="store_true", help="Enable distributed mode")
     parser.add_argument("--use_real_data", action="store_true", help="Use real data")
+    parser.add_argument(
+        "--start_time",
+        type=str,
+        default=cfg.PG.TEST.START_TIME,
+        help="Start date for dataset (YYYYMMDD)",
+    )
+    parser.add_argument(
+        "--end_time",
+        type=str,
+        default=cfg.PG.TEST.END_TIME,
+        help="End date for dataset (YYYYMMDD)",
+    )
+    parser.add_argument(
+        "--frequency",
+        type=str,
+        default=cfg.PG.TEST.FREQUENCY,
+        help="Sampling frequency (e.g., '6h', '12h', '24h')",
+    )
     args = parser.parse_args()
     try:
         if args.dist:
@@ -48,17 +72,17 @@ def main():
 
     with torch.no_grad():
         if args.use_real_data:
-            _train_loader, val_loader, _test_loader = create_windpark_dataloaders( # take the middle loader, because it is parallelized
+            _train_loader, val_loader, _test_loader = create_windpark_dataloaders(
                 rank=rank,
                 world_size=world_size,
                 distributed=args.dist,
             )
             dataloader = val_loader
-        else: 
+        else:
             dataloader = create_dataloader(
-                cfg.PG.TEST.START_TIME,
-                cfg.PG.TEST.END_TIME,
-                cfg.PG.TEST.FREQUENCY,
+                args.start_time,
+                args.end_time,
+                args.frequency,
                 cfg.PG.HORIZON,
                 cfg.PG.TEST.BATCH_SIZE,
                 shuffle=False,
@@ -70,24 +94,25 @@ def main():
         for batch_idx, batch in enumerate(dataloader):
             if args.use_real_data:
                 (
-                input_upper,
-                input_surface,
-                _input_power,
-                _target_power,
-                _target_upper,
-                _target_surface,
-                periods,
-                _input_mask,
-                _target_mask) = batch
+                    input_upper,
+                    input_surface,
+                    _input_power,
+                    _target_power,
+                    _target_upper,
+                    _target_surface,
+                    periods,
+                    _input_mask,
+                    _target_mask,
+                ) = batch
             else:
                 (
-                input_upper,
-                input_surface,
-                _input_power,
-                _target_power,
-                _target_upper,
-                _target_surface,
-                periods,
+                    input_upper,
+                    input_surface,
+                    _input_power,
+                    _target_power,
+                    _target_upper,
+                    _target_surface,
+                    periods,
                 ) = batch
 
             input_upper = input_upper.to(device)
@@ -101,7 +126,7 @@ def main():
             # Extract target timestamp (YYYYMMDDHH)
             target_time = periods[1][0]
 
-            # # Save outputs
+            # Save outputs
             save_output_pth(
                 output_upper.squeeze().cpu(),
                 output_surface.squeeze().cpu(),
@@ -118,7 +143,9 @@ def main():
     if args.dist:
         torch.distributed.barrier()
         from torch.distributed import destroy_process_group
+
         destroy_process_group()
+
 
 if __name__ == "__main__":
     main()
