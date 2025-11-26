@@ -41,7 +41,7 @@ uncertainty_approaches/easyuq/easyuq_pit.zarr/
 entsoe-data/doi_10_5061_dryad_w6m905qzk__v20250417/README.md
 entsoe-data/JRC-PPDB-OPEN.ver1.0/CHANGELOG.txt
 entsoe-data/JRC-PPDB-OPEN.ver1.0/JRC117303_kjna29806enn.pdf
-notebooks/Lucca/figures/
+notebooks/figures/
 
 # Build/packaging artifacts
 *.egg-info/
