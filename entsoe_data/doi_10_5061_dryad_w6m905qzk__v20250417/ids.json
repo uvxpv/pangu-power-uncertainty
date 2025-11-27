@@ -1,0 +1,106 @@
+{
+  "Aberdeen": {
+    "elexonBmUnit": "T_ABRBO-1",
+    "leadPartyId": "ABERDEEN"
+  },
+  "Barrow": {
+    "elexonBmUnit": "T_BOWLW-1",
+    "leadPartyId": "DONG009"
+  },
+  "Beatrice": {
+    "elexonBmUnit": "T_BEATO-1",
+    "leadPartyId": "BOWL001"
+  },
+  "BurboBank": {
+    "elexonBmUnit": "E_BURBO",
+    "leadPartyId": "DONG001"
+  },
+  "BurboBankExtension": {
+    "elexonBmUnit": "T_BRBEO-1",
+    "leadPartyId": "DONG010"
+  },
+  "Dudgeon": {
+    "elexonBmUnit": "T_DDGNO-1",
+    "leadPartyId": "DUDGEON"
+  },
+  "EastAngliaOne": {
+    "elexonBmUnit": "T_EAAO-1",
+    "leadPartyId": "EAOWIND"
+  },
+  "Galloper": {
+    "elexonBmUnit": "T_GANW-11",
+    "leadPartyId": "GALOWFL"
+  },
+  "GreaterGabbard": {
+    "elexonBmUnit": "T_GRGBW-1",
+    "leadPartyId": "GGOWL"
+  },
+  "GunfleetSands": {
+    "elexonBmUnit": "T_GNFSW-1",
+    "leadPartyId": "DONG005"
+  },
+  "GwyntyMor": {
+    "elexonBmUnit": "T_GYMR-28",
+    "leadPartyId": "GYMOWL"
+  },
+  "HornseaOne": {
+    "elexonBmUnit": "T_HOWAO-1",
+    "leadPartyId": "DONG013"
+  },
+  "HumberGateway": {
+    "elexonBmUnit": "T_HMGTO-1",
+    "leadPartyId": "HMBRWNDL"
+  },
+  "HywindScotland": {
+    "elexonBmUnit": "E_HYWDW-1",
+    "leadPartyId": "HYWINDSC"
+  },
+  "Kincardine": {
+    "elexonBmUnit": "E_KINCW-1",
+    "leadPartyId": "STATKRA1"
+  },
+  "Lincs": {
+    "elexonBmUnit": "T_LNCSW-1",
+    "leadPartyId": "LINCSWFL"
+  },
+  "LondonArray": {
+    "elexonBmUnit": "T_LARYW-1",
+    "leadPartyId": "LAOWF"
+  },
+  "Ormonde": {
+    "elexonBmUnit": "T_OMNDW-1",
+    "leadPartyId": "ORMONDE"
+  },
+  "RaceBank": {
+    "elexonBmUnit": "T_RCBKO-1",
+    "leadPartyId": "DONG011"
+  },
+  "Rampion": {
+    "elexonBmUnit": "T_RMPNO-1",
+    "leadPartyId": "RAMPION"
+  },
+  "RobinRigg": {
+    "elexonBmUnit": "T_RREW-1",
+    "leadPartyId": "ROBINRIG"
+  },
+  "TritonKnoll": {
+    "elexonBmUnit": "T_TKNEW-1",
+    "leadPartyId": "TKWFL"
+  },
+  "Walney1": {
+    "elexonBmUnit": "T_WLNYW-1",
+    "leadPartyId": "DONG003"
+  },
+  "WalneyExtension": {
+    "elexonBmUnit": "T_WLNYO-3",
+    "leadPartyId": "DONG012"
+  },
+  "WestOfDuddonSands": {
+    "elexonBmUnit": "T_WDNSO-1",
+    "leadPartyId": "MWLWODS1"
+  },
+  "WestermostRough": {
+    "elexonBmUnit": "T_WTMSO-1",
+    "leadPartyId": "DONG008"
+  }
+}

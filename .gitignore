@@ -36,12 +36,16 @@ uncertainty_approaches/easyuq/easyuq_pit.zarr/
 *.zarr
 *.csv
 *.json
+# don't ignore .json in entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/
+!entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/*.json
+entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/units.json
+entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/grouped_by_leadPartyId.json
 *.xlsx
 *.xml
-entsoe-data/doi_10_5061_dryad_w6m905qzk__v20250417/README.md
-entsoe-data/JRC-PPDB-OPEN.ver1.0/CHANGELOG.txt
-entsoe-data/JRC-PPDB-OPEN.ver1.0/JRC117303_kjna29806enn.pdf
-notebooks/Lucca/figures/
+entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/README.md
+entsoe_data/JRC-PPDB-OPEN.ver1.0/CHANGELOG.txt
+entsoe_data/JRC-PPDB-OPEN.ver1.0/JRC117303_kjna29806enn.pdf
+notebooks/figures/
 
 # Build/packaging artifacts
 *.egg-info/
@@ -50,3 +54,5 @@ notebooks/Lucca/figures/
 build/
 dist/
 pip-wheel-metadata/
+uncertainty_approaches/perlin_noise/README.md
+entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/walney2-removed.json

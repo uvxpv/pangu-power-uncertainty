@@ -1,8 +1,13 @@
 """Simple runner for the EasyUQ method on power forecasts.
 
-This version expects forecasts and targets stored as Zarr files produced by
-``inference.py``. It fits EasyUQ on a single grid point and plots the resulting
-quantile estimates.
+This script applies the EasyUQ (Isotonic Distributional Regression) method to power
+forecast data stored in Zarr format. It fits EasyUQ models on grid points (either
+all valid sea points or windpark locations) and computes uncertainty quantifications
+including expected values, standard deviations, CRPS scores, quantile predictions,
+and PIT (Probability Integral Transform) values.
+
+The script supports parallel processing across multiple CPU cores and can work with
+either all valid land-sea mask points or specifically windpark locations.
 """
 
 from __future__ import annotations
@@ -37,20 +42,31 @@ def load_zarr_data(
 ]:
     """Load forecast/target data from a Zarr file and split using time selection.
 
-    Returns train and test arrays based on year ranges using xarray .sel(time=slice(...)).
+    Loads a Zarr dataset containing forecast and target variables, then splits the
+    data into training and testing sets based on specified year ranges using xarray's
+    time selection functionality.
 
     Args:
-        path (str): Path to the Zarr dataset.
-        train_start_year (int): Inclusive start year for training slice.
-        train_end_year (int): Inclusive end year for training slice.
-        test_start_year (int): Inclusive start year for test slice.
-        test_end_year (int): Inclusive end year for test slice.
+        path: Path to the Zarr dataset.
+        train_start_year: Inclusive start year for training data slice.
+        train_end_year: Inclusive end year for training data slice.
+        test_start_year: Inclusive start year for test data slice.
+        test_end_year: Inclusive end year for test data slice.
 
     Returns:
-        tuple: (
-            forecasts_train, targets_train, forecasts_test, targets_test,
-            time_train, time_test, lat, lon
-        )
+        Tuple containing:
+            - forecasts_train: Training forecast data array (time, lat, lon).
+            - targets_train: Training target data array (time, lat, lon).
+            - forecasts_test: Test forecast data array (time, lat, lon).
+            - targets_test: Test target data array (time, lat, lon).
+            - time_train: Training time coordinate array.
+            - time_test: Test time coordinate array.
+            - lat: Latitude coordinate array.
+            - lon: Longitude coordinate array.
+
+    Raises:
+        ValueError: If 'forecast' or 'target' variables are missing from the dataset,
+            or if forecast/target arrays have mismatched spatial dimensions.
     """
     ds = xr.open_zarr(path).sortby("time")
 
@@ -106,19 +122,34 @@ def run_easyuq_gridwise(
     q_steps: float = 0.001,
     quantiles: list[float] = [0.005, 0.05, 0.25, 0.75, 0.95, 0.995],
 ) -> tuple:
-    """
-    Run EasyUQ on all grid points where the land-sea mask (LSM) is 1.
-    Returns a dictionary mapping (lat_idx, lon_idx) to quantile predictions.
+    """Run EasyUQ on a single grid point.
+
+    Fits an Isotonic Distributional Regression (IDR) model on training data for a
+    specific grid point and generates predictions including expected values, standard
+    deviations, CRPS scores, quantile predictions, and PIT values for test data.
 
     Args:
-        forecasts (np.ndarray): Forecast data with shape (time, lat, lon).
-        targets (np.ndarray): Target data with shape (time, lat, lon).
-        lsm (xr.DataArray): Land-sea mask with 1 = sea, 0 = land, NaN = outside Europe.
-        split_idx (int): Index to split data into training and testing sets.
-        quantiles (np.ndarray): Quantile levels for prediction.
+        forecasts_train: Training forecast data with shape (time, lat, lon).
+        targets_train: Training target data with shape (time, lat, lon).
+        forecasts_test: Test forecast data with shape (time, lat, lon).
+        targets_test: Test target data with shape (time, lat, lon).
+        lat_idx: Latitude index of the grid point.
+        lon_idx: Longitude index of the grid point.
+        q_steps: Step size for quantile discretization when computing expected value
+            and standard deviation. Defaults to 0.001.
+        quantiles: List of quantile levels for prediction. Defaults to
+            [0.005, 0.05, 0.25, 0.75, 0.95, 0.995].
 
     Returns:
-        dict: {(lat_idx, lon_idx): np.ndarray of quantile predictions}
+        Tuple containing:
+            - exp: Expected values (float32 array, shape: n_test_times).
+            - sd: Standard deviations (float32 array, shape: n_test_times).
+            - crps: CRPS scores (float32 array, shape: n_test_times).
+            - q_pred: Quantile predictions (float32 array, shape: n_test_times, n_quantiles).
+            - pit_vals: PIT values (float32 array, shape: n_test_times).
+            - lat_idx: Latitude index.
+            - lon_idx: Longitude index.
+        Returns None if the grid point has constant target values or if an error occurs.
     """
     x_train = forecasts_train[:, lat_idx, lon_idx]
     y_train = targets_train[:, lat_idx, lon_idx]
@@ -142,7 +173,7 @@ def run_easyuq_gridwise(
         q_pred = pred.qpred(quantiles=quantiles)  # shape: (n_test_times, n_quantiles)
         pit_vals = pred.pit(y_test)
         print(
-            f"Successfully ran EasyUQ on grid point ({lat_idx}, {lon_idx}), {count} / {number_of_grid_points/10} grid points processed"
+            f"Successfully ran EasyUQ on grid point ({lat_idx}, {lon_idx}), {count} / {int(number_of_grid_points/10)} grid points processed"
         )
         return (
             exp.astype(np.float32),
@@ -160,9 +191,19 @@ def run_easyuq_gridwise(
 
 
 def load_lsm_for_easyuq(device: str = "cpu") -> np.ndarray:
-    """
-    Loads the land-sea mask used during inference, flipped and filled exactly as needed.
-    Returns a 2D NumPy array [lat, lon] with values 1 (sea), 0 (land).
+    """Load the land-sea mask used during inference.
+
+    Loads the land-sea mask with the same preprocessing (flipping and filling) as used
+    during model inference. The mask identifies sea points (value 1) and land points
+    (value 0).
+
+    Args:
+        device: Device to load the mask on. Defaults to "cpu".
+
+    Returns:
+        2D NumPy array with shape (lat, lon) containing mask values:
+            - 1: Sea points
+            - 0: Land points
     """
     mask_tensor = loadLandSeaMask(
         device=device,
@@ -173,16 +214,32 @@ def load_lsm_for_easyuq(device: str = "cpu") -> np.ndarray:
 
 
 def get_valid_lsm_indices(lsm: np.ndarray) -> list[tuple[int, int]]:
-    """Efficiently find all (lat, lon) indices where LSM == 1."""
+    """Find all valid grid point indices where the land-sea mask indicates sea points.
+
+    Args:
+        lsm: 2D land-sea mask array with shape (lat, lon) where 1 indicates sea points.
+
+    Returns:
+        List of (lat_idx, lon_idx) tuples for all grid points where LSM == 1.
+    """
     return list(zip(*np.where(lsm == 1)))
 
 
 def get_valid_windpark_indices(windpark_data: xr.Dataset) -> list[tuple[int, int]]:
-    """
-    -load all lat, lon pairs from the windpark data
-    -convert the longitude to 0-360 format
-    -find the nearest era5 grid point to the windpark
-    -return the indices of those grid points
+    """Find ERA5 grid point indices corresponding to windpark locations.
+
+    Loads latitude and longitude pairs from windpark data, converts longitudes to
+    0-360 format, finds the nearest ERA5 grid points for each windpark location,
+    and returns the corresponding grid indices. Excludes windparks specified in
+    the configuration.
+
+    Args:
+        windpark_data: xarray Dataset containing windpark location data with
+            'latitude' and 'longitude' coordinates and 'resource_mRID' dimension.
+
+    Returns:
+        Set of unique (lat_idx, lon_idx) tuples corresponding to ERA5 grid points
+        nearest to valid windpark locations.
     """
     era5_data = xr.open_zarr(cfg.ERA5_PATH)
     # exclude messy/ noisy windparks from dataset
@@ -206,6 +263,18 @@ def get_valid_windpark_indices(windpark_data: xr.Dataset) -> list[tuple[int, int
 
 
 def get_expected_value(prediction, q_steps=0.001):
+    """Compute the expected value from a prediction object using quantile integration.
+
+    Calculates the expected value by discretizing the quantile function and integrating
+    using the trapezoidal rule approximation.
+
+    Args:
+        prediction: Prediction object with a qpred method that returns quantile predictions.
+        q_steps: Step size for quantile discretization. Defaults to 0.001.
+
+    Returns:
+        Array of expected values with shape (n_samples,).
+    """
     quantiles = np.arange(q_steps, 1, q_steps)
     quantile_pred = prediction.qpred(quantiles=quantiles)
     expected_value = (quantile_pred * q_steps).sum(axis=1)
@@ -213,6 +282,19 @@ def get_expected_value(prediction, q_steps=0.001):
 
 
 def get_standard_deviation(prediction, exp, q_steps=0.001):
+    """Compute the standard deviation from a prediction object using quantile integration.
+
+    Calculates the standard deviation by discretizing the quantile function and computing
+    the square root of the variance (second moment about the mean).
+
+    Args:
+        prediction: Prediction object with a qpred method that returns quantile predictions.
+        exp: Expected values array with shape (n_samples,) used as the mean.
+        q_steps: Step size for quantile discretization. Defaults to 0.001.
+
+    Returns:
+        Array of standard deviations with shape (n_samples,).
+    """
     quantiles = np.arange(q_steps, 1, q_steps)
     quantile_pred = prediction.qpred(quantiles=quantiles)
     sd = np.sqrt(
@@ -224,9 +306,14 @@ def get_standard_deviation(prediction, exp, q_steps=0.001):
 
 
 def collect_result(result: tuple) -> None:
-    """Collects the results from the multiprocessing pool and stores them in the results array.
+    """Collect results from multiprocessing pool and store in global results arrays.
+
+    Note: This function uses global variables 'results' and 'quantile_results' and
+    is intended for use with multiprocessing callbacks. Currently not used in the
+    main execution flow.
+
     Args:
-        result (tuple): Tuple containing the results, latitude and longitude.
+        result: Tuple containing (exp, sd, crps, q_pred, lat, lon) results.
     """
     global results, quantile_results
     exp, sd, crps, q_pred, lat, lon = result
@@ -243,6 +330,25 @@ def collect_result(result: tuple) -> None:
 
 
 def worker_batch(args):
+    """Process a batch of grid points with EasyUQ in parallel.
+
+    Worker function for multiprocessing that processes a batch of grid point indices,
+    running EasyUQ on each point and collecting successful results.
+
+    Args:
+        args: Tuple containing:
+            - forecasts_train: Training forecast data.
+            - targets_train: Training target data.
+            - forecasts_test: Test forecast data.
+            - targets_test: Test target data.
+            - batch_indices: List of (lat_idx, lon_idx) tuples to process.
+            - q_steps: Quantile step size for EasyUQ.
+            - quantiles: List of quantile levels for prediction.
+
+    Returns:
+        List of result tuples from successful EasyUQ runs. Each tuple contains:
+        (exp, sd, crps, q_pred, pit_vals, lat_idx, lon_idx).
+    """
     (
         forecasts_train,
         targets_train,
@@ -271,33 +377,18 @@ def worker_batch(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--zarr_dir",
-        type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/forecast_output/real_data/lora_ups_r16_from_ups/Lucca_Upsample_Patch_1760622018.zarr",
-        help="Directory containing forecast zarr files",
-    )
-    parser.add_argument("--train_start_year", type=int, default=2022)
-    parser.add_argument("--train_end_year", type=int, default=2022)
-    parser.add_argument("--test_start_year", type=int, default=2023)
-    parser.add_argument("--test_end_year", type=int, default=2023)
-    parser.add_argument(
-        "--q_steps", type=float, default=0.01, help="Quantile steps for EasyUQ"
-    )
-    parser.add_argument(
-        "--output_dir",
-        type=str,
-        default="/home/hk-project-ftp/ls4711/pangu-power-uncertainty/uncertainty_approaches/easyuq/real_data",
-        help="Output directory",
-    )
-    parser.add_argument(
-        "--use_windpark_indices",
-        action="store_true",
-        default=True,
-        help="Use windpark indices instead of all valid LSM indices",
-    )
-
     args = parser.parse_args()
+
+    cfg_easyuq = cfg.UQ.EASYUQ
+
+    zarr_dir = cfg_easyuq.ZARR_DIR
+    train_start_year = cfg_easyuq.TRAIN_START_YEAR
+    train_end_year = cfg_easyuq.TRAIN_END_YEAR
+    test_start_year = cfg_easyuq.TEST_START_YEAR
+    test_end_year = cfg_easyuq.TEST_END_YEAR
+    q_steps = cfg_easyuq.Q_STEPS
+    output_dir = cfg_easyuq.OUTPUT_DIR
+    use_windpark_indices = cfg_easyuq.USE_WINDPARK_INDICES
     from isodisreg import (
         idr,
     )  # only import idr here to avoid sbatch issues when importing functions to other files.
@@ -312,11 +403,11 @@ if __name__ == "__main__":
         latitudes,
         longitudes,
     ) = load_zarr_data(
-        args.zarr_dir,
-        args.train_start_year,
-        args.train_end_year,
-        args.test_start_year,
-        args.test_end_year,
+        zarr_dir,
+        train_start_year,
+        train_end_year,
+        test_start_year,
+        test_end_year,
     )
     test_steps = len(time_test)
     results = np.zeros((3, test_steps, 721, 1440), dtype=np.float32)
@@ -337,12 +428,14 @@ if __name__ == "__main__":
     t1 = time.time()
 
     valid_lsm_indices = get_valid_lsm_indices(load_lsm_for_easyuq(device="cpu"))
-    if args.use_windpark_indices:
+    if use_windpark_indices:
         windpark_indices = get_valid_windpark_indices(
             xr.open_zarr(cfg.REAL_WINDPARKS.DATA_PATH)
         )
         grid_indices = list(set(windpark_indices) & set(valid_lsm_indices))
+        output_dir = os.path.join(output_dir, "real", f"EasyUQ_{int(time.time())}")
     else:
+        output_dir = os.path.join(output_dir, "synth", f"EasyUQ_{int(time.time())}")
         grid_indices = valid_lsm_indices
     number_of_grid_points = len(grid_indices)
     print(f"Running EasyUQ on {number_of_grid_points} grid points")
@@ -358,7 +451,7 @@ if __name__ == "__main__":
             forecasts_test,
             targets_test,
             batch,
-            args.q_steps,
+            q_steps,
             quantiles,
         )
         for batch in batches
@@ -400,11 +493,9 @@ if __name__ == "__main__":
 
     # write it out
     ds_uq.to_zarr(
-        os.path.join(args.output_dir, "easyuq_ups_r16_from_ups.zarr"),
+        output_dir,
         mode="w",
         consolidated=True,
     )
 
-    print(
-        f"Saved EasyUQ results to {os.path.join(args.output_dir, 'easyuq_ups_r16_from_ups.zarr')}"
-    )
+    print(f"Saved EasyUQ results to {output_dir}")

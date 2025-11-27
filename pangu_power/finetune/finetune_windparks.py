@@ -1,13 +1,15 @@
 """
-Finetune pangu_power on 18 wind parks from ENTSO-E data
-Training on data up to 2018, validation on 2019, test on 2020
+Fine-tuning module for Pangu-Weather models on real wind park generation data.
+
+This module handles training and evaluation on sparse wind park datasets with
+dynamic masking to exclude wind parks with missing data (NaN) at specific time steps.
+Uses WindParkDataset which maps sparse wind park locations to the ERA5 grid.
 """
 
 import os
 from argparse import Namespace
 import torch
 from torch.optim import AdamW
-from torch.optim.adam import Adam
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.data.distributed import DistributedSampler
 from torch.distributed import destroy_process_group
@@ -22,36 +24,116 @@ from ..era5_data.windpark_dataset import WindParkDataset
 from ..models.train_power import train
 
 
+def create_single_windpark_dataloader(
+    start_date: str,
+    end_date: str,
+    batch_size: int = 1,
+    freq: str = "24h",
+    shuffle: bool = False,
+    # Distributed params
+    rank: int = 0,
+    world_size: int = 1,
+    distributed: bool = True,
+    use_new_era5_path: bool = True,
+    # Loader params
+    num_workers: int = 0,  # currently only works for 0, because of .zarr in dataset
+    pin_memory: bool = True,
+) -> data.DataLoader:
+    """
+    Creates a single WindPark DataLoader with explicit control over date ranges and parameters.
+
+    This function decouples the specific TRAIN/VAL/TEST config structure from the
+    dataset creation, allowing for arbitrary time-splits and batch sizes.
+    """
+
+    # Resolve Paths (Use provided args, or fall back to Config)
+    windpark_path = cfg.REAL_WINDPARKS.DATA_PATH
+    era5_path = cfg.ERA5_PATH_21_22_23 if use_new_era5_path else cfg.ERA5_PATH
+
+    # Instantiate Dataset
+    dataset = WindParkDataset(
+        filepath_era5=era5_path,
+        filepath_windpark=windpark_path,
+        startDate=start_date,
+        endDate=end_date,
+        freq=freq,
+        horizon=cfg.PG.HORIZON,
+        seed=cfg.GLOBAL.SEED,
+    )
+
+    # Handle Sampler
+    sampler = None
+    if distributed:
+        sampler = DistributedSampler(
+            dataset,
+            num_replicas=world_size,
+            rank=rank,
+            shuffle=shuffle,  # In distributed mode, sampler handles shuffling
+            drop_last=True,
+        )
+        # If using DistributedSampler, loader shuffle must be False
+        loader_shuffle = False
+    else:
+        loader_shuffle = shuffle
+
+    # Create DataLoader
+    loader = data.DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=loader_shuffle,
+        sampler=sampler,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+    )
+
+    # Optional logging for this specific loader
+    if rank == 0:
+        print(
+            f"Created Loader | Range: {start_date} to {end_date} | Samples: {len(dataset)}"
+        )
+
+    return loader
+
+
 def create_windpark_dataloaders(
     rank: int = 0,
     world_size: int = 1,
     distributed: bool = False,
+    use_new_era5_path: bool = True,
 ) -> tuple:
     """
-    Create data loaders for wind park training.
+    Create train/val/test DataLoaders for wind park fine-tuning.
+
+    Instantiates WindParkDataset for each split and creates DataLoaders with
+    optional distributed sampling. ERA5 data path is selected based on `new_era5_path`.
 
     Parameters
     ----------
-    rank : int
-        Process rank for distributed training
-    world_size : int
-        Total number of processes
-    distributed : bool
-        Whether to use distributed training
+    rank : int, optional
+        Process rank for distributed training. Default is 0.
+    world_size : int, optional
+        Total number of processes. Default is 1.
+    distributed : bool, optional
+        If True, uses DistributedSampler for multi-GPU training. Default is False.
+    new_era5_path : bool, optional
+        If True, uses ERA5_PATH_21_22_23, else uses ERA5_PATH. Default is True.
 
     Returns
     -------
     tuple
-        (train_loader, val_loader, test_loader)
+        (train_loader, val_loader, test_loader) - Configured DataLoaders with
+        batch sizes and sampling from config. All use pin_memory=True, num_workers=0.
     """
     # Wind park data paths
     windpark_data_path = cfg.REAL_WINDPARKS.DATA_PATH
-    era5_path = cfg.ERA5_PATH_21_22_23
-    old_era5_path = cfg.ERA5_PATH
+    if use_new_era5_path:
+        era5_path = cfg.ERA5_PATH_21_22_23  # ranges from 2021-2023
+    else:
+        era5_path = cfg.ERA5_PATH  # ranges from 1959-01-01 to 2023-01-09
 
     # Create datasets with proper date splits
     train_dataset = WindParkDataset(
-        filepath_era5=old_era5_path,
+        filepath_era5=cfg.ERA5_PATH,  # use the old era5 path here to allow for 6h frequency
         filepath_windpark=windpark_data_path,
         startDate=cfg.REAL_WINDPARKS.TRAIN.START_TIME,
         endDate=cfg.REAL_WINDPARKS.TRAIN.END_TIME,
@@ -90,7 +172,6 @@ def create_windpark_dataloaders(
             drop_last=True,
         )
         shuffle_train = False
-        # TODO: change back to False for shuffle
         val_sampler = DistributedSampler(
             val_dataset,
             num_replicas=world_size,
@@ -148,18 +229,35 @@ def main_windpark(
     world_size: int,
 ) -> None:
     """
-    Main training function for wind park fine-tuning.
+    Main training function for fine-tuning on real wind park data.
+
+    Orchestrates the complete training pipeline: sets up logging (rank 0 only),
+    creates dataloaders, loads model, configures optimizer/scheduler with checkpoint
+    resumption support, runs training with wind park masking, and tests best model.
 
     Parameters
     ----------
     rank : int
-        Process rank
+        Global process rank (0 to world_size-1). Rank 0 handles logging/checkpoints.
     args : Namespace
-        Command line arguments
+        Command-line arguments containing:
+        - type_net: Model type identifier
+        - dist: Whether distributed training is enabled
+        - start_epoch: Starting epoch number
     local_rank : int
-        Local GPU rank
+        Local GPU rank on current node.
     world_size : int
-        Total number of processes
+        Total number of processes in distributed training.
+
+    Returns
+    -------
+    None
+        Training results saved to disk. Best model tested automatically (rank 0 only).
+
+    Notes
+    -----
+    Uses ReduceLROnPlateau scheduler (factor=0.5, patience=3). Training uses
+    `use_windpark_mask=True` to exclude missing data from loss calculation.
     """
     # Setup distributed training if enabled
     distributed = args.dist if hasattr(args, "dist") else False
@@ -226,7 +324,9 @@ def main_windpark(
     if cfg.POWER.USE_CHECKPOINT:
         # TODO: check this again as https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html
         # says one should load the scheduler first
-        checkpoint = torch.load(cfg.POWER.CHECKPOINT, map_location=device)
+        checkpoint = torch.load(
+            cfg.POWER.CHECKPOINT, map_location=device, weights_only=False
+        )
         if isinstance(checkpoint, dict) and all(
             k in checkpoint for k in ("optimizer", "lr_scheduler")
         ):
@@ -289,20 +389,31 @@ def test_windpark(
     args: Namespace,
 ) -> None:
     """
-    Test the model on wind park test data.
+    Evaluate the best model checkpoint on wind park test dataset.
+
+    Loads the best model (lowest validation loss) and evaluates it on test data
+    with wind park masking enabled to exclude missing data from metrics.
 
     Parameters
     ----------
-    model : nn.Module
-        The trained model
     test_loader : data.DataLoader
-        Test data loader
-    res_path : str
-        Path to save results
+        Test dataset DataLoader.
     logger : logging.Logger
-        Logger for output
+        Logger instance for output (may be replaced with new logger).
     device : torch.device
-        Device to run on
+        CUDA device for model loading and inference.
+    args : Namespace
+        Command-line arguments containing type_net for output path construction.
+
+    Returns
+    -------
+    None
+        Test results are logged and saved to output directory.
+
+    Notes
+    -----
+    Best model expected at: `{output_path}/models/best_model.pth`
+    Uses `use_windpark_mask=True` to handle sparse/missing wind park data.
     """
     from ..models.test_power import test
 

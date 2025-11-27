@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """
 Compute PIT (Probability Integral Transform) for ensemble forecasts and save to Zarr.
-Structure mirrors the CRPS script, but computes PIT with deterministic mid-rank tie handling.
+
+This script computes PIT values from ensemble forecasts using either deterministic
+mid-rank tie handling or randomized rank (better suited for discrete/step ECDF) handling. The structure mirrors the CRPS
+script, but focuses on PIT computation. Only sea points (or windpark points if
+specified) are computed, with land points set to NaN in the output.
+
+The output is saved as a Zarr dataset with compression, preserving the spatial
+and temporal structure of the input forecast data.
 """
 
 import os
-import sys
 import numpy as np
 import xarray as xr
 import zarr
 from dask.diagnostics import ProgressBar
 from datetime import datetime
-import time
-import pangu_power.era5_data.config as cfg
 import argparse
+import pangu_power.era5_data.config as cfg
 
-# Add project root to path
 from uncertainty_approaches.easyuq.run_euq import (
     get_valid_lsm_indices,
     load_lsm_for_easyuq,
@@ -23,15 +27,24 @@ from uncertainty_approaches.easyuq.run_euq import (
 )
 
 
-# mid-rank rule creates many pit values around 0.5, because of the clipping at 0 and 1
 def _pit_midrank_1d(forecast_members: np.ndarray, observation: float) -> float:
     """Compute deterministic PIT using mid-rank handling of ties for one point/time.
 
-    PIT = (k + 0.5 * ties) / N where
+    The mid-rank rule creates many PIT values around 0.5 due to clipping at 0 and 1.
+    This method uses a deterministic approach to handle ties in the ensemble forecast.
+
+    Formula: PIT = (k + 0.5 * ties) / N where
       - k is the number of ensemble members strictly less than observation
       - ties is the number of ensemble members equal to observation
       - N is the number of valid (finite) ensemble members
-    Returns NaN if observation is non-finite or if there are no valid members.
+
+    Args:
+        forecast_members: Array of ensemble forecast values for a single point/time.
+        observation: Observed value for the same point/time.
+
+    Returns:
+        PIT value as float32, or NaN if observation is non-finite or if there are
+        no valid ensemble members.
     """
     y = np.float32(observation)
     if not np.isfinite(y):
@@ -52,9 +65,26 @@ def _pit_midrank_1d(forecast_members: np.ndarray, observation: float) -> float:
 def pit_randomized_rank_1d(
     forecast_members: np.ndarray, observation: float, rng=None
 ) -> float:
-    """
-    Randomized PIT for an ensemble (handles discrete/step ECDF properly).
-    Returns NaN if observation is non-finite or no valid members.
+    """Compute randomized PIT for an ensemble forecast.
+
+    This method handles discrete/step ECDF properly by randomizing the rank when
+    ties occur. The randomization ensures uniform distribution under the null
+    hypothesis of perfect calibration.
+
+    Formula: PIT = (a + u * (b - a)) / (n + 1) where
+      - a is the number of ensemble members strictly less than observation
+      - b is the number of ensemble members less than or equal to observation
+      - u is a random number from [0, 1)
+      - n is the number of valid ensemble members
+
+    Args:
+        forecast_members: Array of ensemble forecast values for a single point/time.
+        observation: Observed value for the same point/time.
+        rng: Optional numpy random number generator. If None, creates a new one.
+
+    Returns:
+        Randomized PIT value as float32, or NaN if observation is non-finite or
+        if there are no valid ensemble members.
     """
     if rng is None:
         rng = np.random.default_rng()
@@ -77,13 +107,31 @@ def pit_randomized_rank_1d(
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--use_windpark_indices", type=bool, default=True)
+    """Main function to compute PIT from ensemble forecasts and save to Zarr.
+
+    Loads ensemble forecast data, computes PIT values for sea points (or windpark
+    points if specified), reconstructs the full grid with land points as NaN,
+    and saves the result to a Zarr file with compression.
+    """
+    parser = argparse.ArgumentParser(
+        description="Compute PIT from ensemble forecasts and save to Zarr."
+    )
+    parser.add_argument(
+        "input_zarr",
+        type=str,
+        help="Path to input Zarr file containing ensemble forecasts (forecast and target variables).",
+    )
+    parser.add_argument(
+        "--use_windpark_indices",
+        action="store_true",
+        help="Use windpark indices instead of all sea points.",
+    )
+    parser.set_defaults(use_windpark_indices=True)
     args = parser.parse_args()
     use_windpark_indices = args.use_windpark_indices
+    input_zarr = args.input_zarr
 
-    # Configuration
-    input_zarr = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/ensemble_forecast_output/hyperparam_search_perlin_real_0.98_final/Perlin_ns0.98.zarr"
+    # Generate output path from input path
     output_zarr = os.path.join(
         os.path.dirname(input_zarr),
         os.path.basename(input_zarr).replace(".zarr", "_pit.zarr"),

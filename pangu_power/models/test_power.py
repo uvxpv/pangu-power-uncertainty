@@ -51,6 +51,9 @@ def calculate_scores(
         The mean power per grid point.
     target_time : str
         The target time for the prediction.
+    windpark_mask : torch.Tensor
+        The windpark availability mask, is 1 if the grid point is available for a windpark at the target time, 0 otherwise.
+        If None, no windpark mask is used - e.g. for synthetic data
 
     Returns
     -------
@@ -65,7 +68,7 @@ def calculate_scores(
         combined_mask = (lsm_expanded.squeeze() == 1) & (windpark_mask.squeeze() > 0)
     else:
         combined_mask = lsm_expanded.squeeze() == 1
-    
+
     # Mask outputs and targets
     output_power_masked = output_power[combined_mask]
     target_power_masked = target_power[combined_mask]
@@ -144,7 +147,7 @@ def test(
     for id, data in enumerate(test_loader, 0):
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print(f"[{timestamp}] predict on {id}")
-        
+
         # Handle both regular and windpark dataset formats
         if use_windpark_mask and len(data) == 9:
             (

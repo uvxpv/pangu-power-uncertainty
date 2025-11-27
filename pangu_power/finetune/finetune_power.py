@@ -1,11 +1,10 @@
 import os
 import sys
 from argparse import Namespace
-from typing import List
+from typing import List, Tuple
 import torch
 from torch.optim import AdamW
 from torch.optim.adam import Adam
-from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.data.distributed import DistributedSampler
 from torch.distributed import init_process_group, destroy_process_group, get_world_size
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -29,7 +28,12 @@ from ..models.pangu_model import PanguModel
 
 
 """
-Finetune pangu_power on the energy dataset
+Fine-tuning module for Pangu-Weather models on power generation forecasting.
+
+This module provides utilities for fine-tuning Pangu-Weather-based models on energy
+datasets using parameter-efficient fine-tuning. 
+It handles distributed training setup, model loading with checkpoint support,
+and training/testing orchestration.
 """
 
 
@@ -41,14 +45,28 @@ def _setup_lora(
     Parameters
     ----------
     model : torch.nn.Module
-        The model to set up LoRA for.
+        The base model to apply LoRA to.
     modules_to_save : List[str]
-        The model with LoRA setup.
+        List of module names (or prefixes) that should remain trainable without
+        LoRA adapters. These are typically task-specific layers like output heads.
+    is_checkpoint : bool, optional
+        If True, indicates this is for loading a checkpoint. Currently uses the
+        same configuration as non-checkpoint case. In the false case, LoRA config needs to manually
+        matched the checkpoints LoRA config.
+        Default is False.
 
     Returns
     -------
     torch.nn.Module
-        Returns a Peft model, as specified in the config file.
+        A PEFT model with LoRA adapters applied. The model uses configuration
+        from `cfg.LORA` (rank, alpha, dropout).
+
+    Notes
+    -----
+    When loading from checkpoint, ensure `cfg.LORA.R` and `cfg.LORA.LORA_ALPHA`
+    match the checkpoint's values, as these cannot be automatically inferred.
+    Changing these values between checkpoint loading and continuation will cause
+    errors. The alpha parameter is typically set to 2*r in most configurations.
     """
 
     # Get all linear layers in the model. They will be tuned by LoRA.
@@ -71,7 +89,7 @@ def _setup_lora(
             modules_to_save=modules_to_save,
         )
     else:
-        # currently one has to hardcode this case. TODO: use the workflow from huggingface also for saving the adapter separately
+        # currently one has to hardcode this case regarding . TODO: use the workflow from huggingface also for saving the adapter separately
         # dimension currently can only be looked up in the checkpoint, because of the way the checkpoint is saved
         # alpha can't even be seen in the checkpoint, but is most of the time 2*r
         # this loading will fail if you change r or alpha between loading the checkpoint and continuing
@@ -89,17 +107,40 @@ def _setup_lora(
 
 
 def load_model(device: torch.device) -> torch.nn.Module:
-    """Loads the model specified in the config file. Will also wrap model w/ LoRA if set in config.
+    """
+    Load and configure the model for fine-tuning based on configuration settings.
+
+    This function handles the complete model initialization pipeline:
+    1. Instantiates the model architecture specified in `cfg.POWER.MODEL_TYPE`
+    2. Loads weights from checkpoint (if `cfg.POWER.USE_CHECKPOINT` is True) or
+       initializes from Pangu-Weather pretrained weights
+    3. Applies LoRA adapters if `cfg.POWER.LORA` is True
+    4. Sets trainable parameters based on model type
 
     Parameters
     ----------
     device : torch.device
-        torch device to load the model on
+        Device to load the model on (typically CUDA).
 
     Returns
     -------
     torch.nn.Module
-        The loaded model
+        The configured model ready for training. May be wrapped with LoRA adapters
+        or have specific layers set as trainable based on configuration.
+
+    Notes
+    -----
+    Supported model types:
+    - "PanguPowerPatchRecovery": Fine-tunes only `_output_power_layer`
+    - "PanguPowerPatchRecoveryUpsample": Fine-tunes `_output_power_layer` and `upsample`
+    - "PanguPowerConv": Fine-tunes only `_conv_power_layers`
+    - "PanguPowerConvSigmoid": Fine-tunes only `_conv_power_layers`
+
+    Checkpoint handling:
+    - Dictionary checkpoints (e.g., best_checkpoint.pth) contain state_dict under "model" key
+    - Full model checkpoints (e.g., best_model.pth) are model objects themselves
+    - If checkpoint contains LoRA weights, they are merged into base weights before
+      setting up new training configuration (unless continuing with LoRA)
     """
 
     model_type = cfg.POWER.MODEL_TYPE
@@ -184,7 +225,6 @@ def load_model(device: torch.device) -> torch.nn.Module:
 
                 # Now set grads only for your patch layer(s)
                 set_requires_grad(model, req_grad_layers)
-                # call after set_requires_grad(...)
                 _debug_print_trainables(model)
             else:
                 # You are training with LoRA this run: freeze everything except requested layers if you want
@@ -206,7 +246,29 @@ def load_model(device: torch.device) -> torch.nn.Module:
     return model
 
 
-def _debug_print_trainables(model):
+def _debug_print_trainables(model: torch.nn.Module) -> None:
+    """
+    Print information about trainable parameters in the model.
+
+    Iterates through all model parameters and prints the names and shapes of
+    parameters that have `requires_grad=True`. Also prints a summary showing
+    the total number of trainable parameters versus total parameters.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        The model to inspect for trainable parameters.
+
+    Returns
+    -------
+    None
+        Prints output to stdout.
+
+    Notes
+    -----
+    This is a debugging utility function used to verify that only intended
+    layers are set as trainable during fine-tuning.
+    """
     n_all = n_train = 0
     for n, p in model.named_parameters():
         n_all += p.numel()
@@ -216,7 +278,34 @@ def _debug_print_trainables(model):
     print(f"[trainable params] {n_train:,} / {n_all:,}")
 
 
-def ddp_setup():
+def ddp_setup() -> Tuple[int, int, int]:
+    """
+    Initialize distributed data parallel (DDP) training environment.
+
+    Reads distributed training environment variables (RANK, WORLD_SIZE, LOCAL_RANK)
+    set by `torchrun` and initializes the process group using NCCL backend.
+    Validates CUDA availability and GPU count before setup.
+
+    Returns
+    -------
+    Tuple[int, int, int]
+        A tuple containing (rank, world_size, local_rank):
+        - rank: Global process rank (0 to world_size-1)
+        - world_size: Total number of processes
+        - local_rank: Local GPU index on this node (0 to num_gpus-1)
+
+    Raises
+    ------
+    RuntimeError
+        If distributed environment variables are not found (not run with torchrun),
+        if CUDA is not available, or if local_rank exceeds available GPU count.
+
+    Notes
+    -----
+    This function must be called before creating any CUDA tensors or models.
+    The process group is initialized using the "env://" init method, which reads
+    MASTER_ADDR and MASTER_PORT from environment variables.
+    """
     try:
         rank = int(os.environ["RANK"])
         world_size = int(os.environ["WORLD_SIZE"])
@@ -258,29 +347,42 @@ def create_dataloader(
     shuffle: bool,
     distributed: bool = False,
 ) -> data.DataLoader:
-    """Creates a DataLoader for the energy dataset. If distributed is set to True, the DataLoader will be created with a DistributedSampler.
+    """
+    Create a DataLoader for the EnergyDataset with optional distributed sampling.
+
+    Instantiates an EnergyDataset with the specified temporal parameters and creates
+    a DataLoader. If `distributed=True`, uses a DistributedSampler to ensure each
+    process sees a different subset of data.
 
     Parameters
     ----------
     start : str
-        Start date for the dataset
+        Start date for the dataset in format "YYYYMMDD".
     end : str
-        End date for the dataset
+        End date for the dataset in format "YYYYMMDD".
     freq : str
-        Frequency of the data
+        Sampling frequency (e.g., "6h", "12h", "24h").
     horizon : int
-        Forecast horizon for the dataset (in hours)
+        Forecast horizon in hours. Determines the time difference between input
+        and target samples.
     batch_size : int
-        Batch size for the DataLoader
+        Number of samples per batch.
     shuffle : bool
-        Whether to shuffle the data
+        Whether to shuffle the data. Note: when using DistributedSampler, shuffling
+        is controlled by the sampler (always True in distributed mode).
     distributed : bool, optional
-        Whether to use a DistributedSampler, by default False
+        If True, creates a DistributedSampler for multi-GPU training. Default is False.
 
     Returns
     -------
     data.DataLoader
-        The DataLoader for the energy dataset
+        Configured DataLoader with the specified batch size, shuffling, and
+        optional distributed sampling. Uses 0 workers and no pin_memory.
+
+    Notes
+    -----
+    The DataLoader always drops the last incomplete batch (`drop_last=True`).
+    Data paths (ERA5_PATH, POWER_PATH) are read from the config file.
     """
     dataset = energy_dataset.EnergyDataset(
         filepath_era5=cfg.ERA5_PATH,
@@ -310,16 +412,33 @@ def create_dataloader(
 
 
 def set_requires_grad(model: torch.nn.Module, req_grad_layers: List[str]) -> None:
-    """Sets the `requires_grad` attribute of the parameters in the model.
-    This function will first set `requires_grad` to False for all parameters in the model.
-    Then, it will set `requires_grad` to True for all parameters whose names contain the specified `layer_name`.
+    """
+    Configure which model parameters should be trainable during fine-tuning.
+
+    First freezes all parameters by setting `requires_grad=False`, then unfreezes
+    parameters whose names contain any of the strings in `req_grad_layers`.
+    This enables selective fine-tuning of specific layers while keeping the rest
+    of the model frozen.
 
     Parameters
     ----------
     model : torch.nn.Module
-        The neural network model whose parameters' `requires_grad` attribute will be modified.
+        The model whose parameters' `requires_grad` attributes will be modified.
     req_grad_layers : List[str]
-        The names of the layers whose parameters should have `requires_grad` set to True.
+        List of layer name substrings. Any parameter whose name contains any of
+        these substrings will have `requires_grad=True`. All other parameters
+        will have `requires_grad=False`.
+
+    Returns
+    -------
+    None
+        Modifies the model in-place.
+
+    Notes
+    -----
+    The matching is done using substring matching (`layer in name`), so partial
+    matches will work. For example, if `req_grad_layers=["output"]`, parameters
+    named "output_layer.weight" and "output_layer.bias" will both be unfrozen.
     """
 
     for param in model.parameters():
@@ -332,17 +451,28 @@ def set_requires_grad(model: torch.nn.Module, req_grad_layers: List[str]) -> Non
 
 
 def setup_writer(output_path: str) -> SummaryWriter:
-    """Set up a SummaryWriter for logging.
+    """
+    Initialize a TensorBoard SummaryWriter for training metrics logging.
+
+    Creates a "writer" subdirectory in the output path and initializes a
+    SummaryWriter instance for logging training/validation metrics, losses,
+    and other information to TensorBoard.
 
     Parameters
     ----------
     output_path : str
-        The path to the directory where the writer will save logs.
+        Base directory path where training outputs are saved. The writer will
+        create a "writer" subdirectory here.
 
     Returns
     -------
     SummaryWriter
-        An instance of SummaryWriter for logging.
+        Configured TensorBoard SummaryWriter instance ready for logging.
+
+    Notes
+    -----
+    The writer directory is created if it doesn't exist. Logs can be viewed
+    using `tensorboard --logdir <writer_path>`.
     """
     writer_path = os.path.join(output_path, "writer")
     if not os.path.exists(writer_path):
@@ -352,21 +482,33 @@ def setup_writer(output_path: str) -> SummaryWriter:
 
 
 def setup_logger(type_net: str, horizon: int, output_path: str) -> logging.Logger:
-    """Sets up the logger
+    """
+    Configure a logger for training/testing output.
+
+    Creates a logger with a name combining the model type and horizon, and
+    configures it to write to a log file in the output directory.
 
     Parameters
     ----------
     type_net : str
-        Used as the name of the logger.
+        Model type identifier (e.g., "PanguPowerPatchRecovery"). Used as part
+        of the logger name.
     horizon : int
-        The horizon value to be included in the logger name. Typically 24.
+        Forecast horizon value (typically 24). Included in the logger name and
+        log filename.
     output_path : str
-        The path where the log file will be saved.
+        Directory path where the log file will be saved.
 
     Returns
     -------
     logging.Logger
-        The configured logger instance.
+        Configured logger instance. Log file will be named "{type_net}{horizon}.log"
+        in the output_path directory.
+
+    Notes
+    -----
+    The logger name format is "{type_net}{horizon}" (e.g., "PanguPowerPatchRecovery24").
+    Logging configuration is handled by `utils.logger_info()`.
     """
     logger_name = type_net + str(horizon)
     utils.logger_info(logger_name, os.path.join(output_path, logger_name + ".log"))
@@ -375,20 +517,42 @@ def setup_logger(type_net: str, horizon: int, output_path: str) -> logging.Logge
 
 
 def main(rank: int, args: argparse.Namespace, local_rank: str) -> None:
-    """Main function to set up and run the fine-tuning process for the energy dataset.
+    """
+    Main training function for fine-tuning Pangu-Weather models on power generation.
+
+    Orchestrates the complete training pipeline:
+    1. Sets up output directories, logging, and TensorBoard (rank 0 only)
+    2. Creates train and validation dataloaders
+    3. Loads and configures the model (with optional DDP wrapping)
+    4. Sets up optimizer and learning rate scheduler
+    5. Handles checkpoint resumption (optimizer, scheduler, epoch)
+    6. Runs the training loop
+    7. Cleans up distributed process group
 
     Parameters
     ----------
     rank : int
-        The rank of the current process in the distributed setup.
+        Global process rank in distributed training (0 to world_size-1).
+        Rank 0 handles logging and checkpoint saving.
     args : argparse.Namespace
-        Command-line arguments containing configuration parameters.
-    world_size : int
-        Total number of processes participating in the distributed training.
+        Command-line arguments containing:
+        - type_net: Model type identifier
+        - dist: Whether distributed training is enabled
+        - start_epoch: Starting epoch number (for resumption)
+    local_rank : str
+        Local GPU rank on the current node (as string). Used to set CUDA device. -> identical to rank in single node training
 
     Returns
     -------
     None
+        Training results are saved to disk (checkpoints, logs, TensorBoard).
+
+    Notes
+    -----
+    The function uses a MultiStepLR scheduler with milestones at epochs 25 and 50,
+    reducing learning rate by factor 0.5 at each milestone. If resuming from checkpoint,
+    the scheduler state is restored; otherwise, it's aligned to the start_epoch if > 1.
+    All configuration is read from the `cfg` module (config.py).
     """
 
     output_path = os.path.join(cfg.PG_OUT_PATH, args.type_net, str(cfg.PG.HORIZON))
@@ -458,7 +622,9 @@ def main(rank: int, args: argparse.Namespace, local_rank: str) -> None:
     if cfg.POWER.USE_CHECKPOINT:
         # TODO: check this again as https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html
         # says one should load the scheduler first
-        checkpoint = torch.load(cfg.POWER.CHECKPOINT, map_location=device)
+        checkpoint = torch.load(
+            cfg.POWER.CHECKPOINT, map_location=device, weights_only=False
+        )
         if isinstance(checkpoint, dict) and all(
             k in checkpoint for k in ("optimizer", "lr_scheduler")
         ):
@@ -510,18 +676,33 @@ def main(rank: int, args: argparse.Namespace, local_rank: str) -> None:
 
 
 def test_best_model(args: argparse.Namespace, local_rank: str) -> None:
-    """Tests the best model (model that has the lowest validation loss) on the test dataset.
+    """
+    Evaluate the best model checkpoint on the test dataset.
+
+    Loads the model checkpoint with the lowest validation loss (saved as
+    "best_model.pth" during training) and evaluates it on the test dataset.
+    This function is typically called after training completes.
 
     Parameters
     ----------
     args : argparse.Namespace
-        The arguments containing the configuration for testing the model. Is called after training.
+        Command-line arguments containing:
+        - type_net: Model type identifier (used for output path and logger name)
     local_rank : str
-        The local rank of the current process in the distributed setup.
+        Local GPU rank as string. Used to set the CUDA device for model loading
+        and inference.
 
     Returns
     -------
     None
+        Test results are logged and saved to the output directory.
+
+    Notes
+    -----
+    The best model is expected to be saved at:
+    `{output_path}/models/best_model.pth`
+    Test dataset configuration (start/end dates, frequency, batch size) is read
+    from `cfg.PG.TEST`. The test is run without windpark mask filtering.
     """
     output_path = os.path.join(cfg.PG_OUT_PATH, args.type_net, str(cfg.PG.HORIZON))
     utils.mkdirs(output_path)
@@ -555,20 +736,37 @@ def test_best_model(args: argparse.Namespace, local_rank: str) -> None:
 
 
 def test_baselines(args: Namespace, local_rank: str, baseline_type: str) -> None:
-    """Test the performance of baseline models.
+    """
+    Evaluate baseline prediction methods on the test dataset.
+
+    Loads a pretrained Pangu-Weather model and uses it to generate baseline
+    predictions using simple methods (formula-based, persistence, or mean).
+    This provides a reference point for comparing fine-tuned model performance.
 
     Parameters
     ----------
     args : Namespace
-        Contains passed arguments when starting the script.
+        Command-line arguments containing:
+        - type_net: Model type identifier (used for output path)
+        - dist: Whether to use distributed evaluation (wraps model with DDP)
     local_rank : str
-        The local rank of the current process in the distributed setup.
+        Local GPU rank as string. Used to set CUDA device.
     baseline_type : str
-        Specifies the type of baseline prediction, can be "formula", "persistence" or "mean".
+        Type of baseline method to use. Supported values:
+        - "formula": Uses a physics-based formula for power prediction
+        - "persistence": Uses the current power value as forecast
+        - "mean": Uses the mean historical power value
 
     Returns
     -------
     None
+        Baseline evaluation results are saved to the output directory.
+
+    Notes
+    -----
+    The pretrained Pangu-Weather model is loaded from `cfg.PG.BENCHMARK.PRETRAIN_24_torch`.
+    The model is used to generate weather forecasts, which are then converted to
+    power predictions using the specified baseline method.
     """
     output_path = os.path.join(cfg.PG_OUT_PATH, args.type_net, str(cfg.PG.HORIZON))
     utils.mkdirs(output_path)
