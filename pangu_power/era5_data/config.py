@@ -42,11 +42,10 @@ __C.MEAN_POWER_PATH = (
 )
 __C.POWER_CURVE_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/om1434/power_curves/wind_turbine_power_curves.csv"
 
-# Pangu pre-inferenced outputs: outputs that have been pre-inferenced with Pangu and are used for visualization
+# Pangu pre-inferenced outputs: outputs that have been pre-inferenced with Pangu and are used for visualization. Code may break if not all precomputed outputs are present
 __C.PANGU_INFERENCE_OUTPUTS = (
     "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/om1434/pangu_outputs"
 )
-
 __C.PANGU_INFERENCE_OUTPUTS_WINDPARKS = (
     "/home/hk-project-ftp/ls4711/pangu_outputs/model_output"
 )
@@ -188,13 +187,13 @@ __C.REAL_WINDPARKS.TEST.FREQUENCY = "24h"
 __C.UQ = ConfigNamespace()
 __C.UQ.SYNTH = ConfigNamespace()
 __C.UQ.REAL = ConfigNamespace()
-__C.UQ.SYNTH.MEAN_STDS_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/helpers/mean_stds_2019_2020_corrected.zarr"
-__C.UQ.REAL.MEAN_STDS_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/helpers/mean_stds_2022_corrected.zarr"
+__C.UQ.SYNTH.MEAN_STDS_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ls4711/uq/mean_stds_2019_2020_corrected.zarr"  # or "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/helpers/mean_stds_2019_2020_corrected.zarr"
+__C.UQ.REAL.MEAN_STDS_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ls4711/uq/mean_stds_2022_corrected.zarr"  # or "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/helpers/mean_stds_2022_corrected.zarr"
 
 # deterministic model paths used for initial condition perturbation
 # obtained via pangu-power-uncertainty/start_finetune_windparks.py or pangu-power-uncertainty/start_finetune_power.py
-__C.UQ.SYNTH.MODEL_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/Lucca_Upsample_Patch/24/models/best_model.pth"
-__C.UQ.REAL.MODEL_PATH = "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/lora_ups_r16_from_ups/models/best_model.pth"
+__C.UQ.SYNTH.MODEL_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ls4711/models/Upsample_Patch_synth.pth"  # or "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/Lucca_Upsample_Patch/24/models/best_model.pth"
+__C.UQ.REAL.MODEL_PATH = "/lsdf/kit/imk-tro/projects/Gruppe_Quinting/ls4711/models/lora_ups_r16_real.pth"  # or "/home/hk-project-ftp/ls4711/pangu-power-uncertainty/pangu_power/result/real_data/lora_ups_r16_from_ups/models/best_model.pth"
 
 # **** Gaussian Perturbation *****
 __C.UQ.GAUSSIAN = ConfigNamespace()
