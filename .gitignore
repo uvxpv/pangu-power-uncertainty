@@ -55,3 +55,4 @@ build/
 dist/
 pip-wheel-metadata/
 uncertainty_approaches/perlin_noise/README.md
+entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/walney2-removed.json
