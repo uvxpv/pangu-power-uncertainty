@@ -197,4 +197,4 @@ The output path and filenames are configured inside `combine_zarr_files.py` and/
 * `pangu_power` (for real wind park training and validation),
 * `uncertainty_approaches` (for running UQ on real data).
 
-On the LSDF/KIT system, this combined Zarr store is already present at the path referenced from `pangu_power/config.py`, so no additional processing is required there to run experiments.
+On the LSDF/KIT system, this combined Zarr store is already present at the path referenced from `pangu_power/config.py` under `__C.REAL_WINDPARKS.DATA_PATH`, so no additional processing is required there to run experiments.

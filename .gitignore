@@ -54,3 +54,4 @@ notebooks/figures/
 build/
 dist/
 pip-wheel-metadata/
+uncertainty_approaches/perlin_noise/README.md
