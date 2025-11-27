@@ -39,7 +39,6 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from tqdm import tqdm
-from entsoe import EntsoePandasClient
 from entsoe.exceptions import NoMatchingDataError
 from dotenv import load_dotenv
 import xml.etree.ElementTree as ET
@@ -117,6 +116,179 @@ def parse_config_marketdoc(xml_text: str) -> pd.DataFrame:
 
 
 # -----------------------------
+# A73 parsing: GL_MarketDocument (Generation/Load)
+# -----------------------------
+
+
+def parse_generation_marketdoc(xml_text: str, zone: str) -> pd.DataFrame:
+    """Parse an ENTSO-E GL_MarketDocument (A73) into a DataFrame with MultiIndex columns.
+
+    Returns a DataFrame with:
+    - Index: datetime (UTC)
+    - Columns: MultiIndex with levels (area, name, resolution, eic)
+      where eic is the registeredResource.mRID (unit identifier)
+    """
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as e:
+        print(f"    XML parsing error: {e}")
+        print(f"    XML preview (first 500 chars): {xml_text[:500]}")
+        return pd.DataFrame()
+
+    ns = {"ns": "urn:iec62325.351:tc57wg16:451-6:generationloaddocument:3:0"}
+
+    # Dictionary to collect time series data: {(area, name, resolution, eic): {timestamp: value}}
+    series_dict: Dict[Tuple[str, str, str, str], Dict[pd.Timestamp, float]] = {}
+
+    time_series_elements = root.findall("ns:TimeSeries", ns)
+    print(f"    Found {len(time_series_elements)} TimeSeries elements in XML")
+
+    for ts in time_series_elements:
+        # Get resource identifier (EIC code)
+        resource_mrid = ts.findtext("ns:registeredResource.mRID", namespaces=ns)
+        if not resource_mrid:
+            continue
+
+        # Get area/zone (can be inBiddingZone or outBiddingZone)
+        in_zone = ts.findtext("ns:inBiddingZone_Domain.mRID", namespaces=ns)
+        out_zone = ts.findtext("ns:outBiddingZone_Domain.mRID", namespaces=ns)
+        area = in_zone if in_zone else (out_zone if out_zone else zone)
+
+        # Get resource name from PowerSystemResources
+        psr_type_elem = ts.find("ns:MktPSRType", ns)
+        if psr_type_elem is not None:
+            psr_resources = psr_type_elem.find("ns:PowerSystemResources", ns)
+            if psr_resources is not None:
+                resource_name = psr_resources.findtext("ns:name", namespaces=ns) or ""
+            else:
+                resource_name = ""
+        else:
+            resource_name = ""
+
+        # Get period information
+        period = ts.find("ns:Period", ns)
+        if period is None:
+            continue
+
+        time_interval = period.find("ns:timeInterval", ns)
+        if time_interval is None:
+            continue
+
+        start_str = time_interval.findtext("ns:start", namespaces=ns)
+        end_str = time_interval.findtext("ns:end", namespaces=ns)
+        if not start_str:
+            continue
+
+        resolution_str = period.findtext("ns:resolution", namespaces=ns)
+        if not resolution_str:
+            continue
+
+        # Parse resolution (e.g., "PT60M" -> 60 minutes)
+        resolution_minutes = _parse_resolution(resolution_str)
+        if resolution_minutes is None:
+            continue
+
+        # Parse start time
+        start_time = pd.to_datetime(start_str).tz_convert("UTC")
+
+        # Process points
+        points = period.findall("ns:Point", ns)
+        if not points:
+            continue
+
+        # Create column key
+        col_key = (area, resource_name, resolution_str, resource_mrid)
+        if col_key not in series_dict:
+            series_dict[col_key] = {}
+
+        for point in points:
+            position_str = point.findtext("ns:position", namespaces=ns)
+            quantity_str = point.findtext("ns:quantity", namespaces=ns)
+
+            if not position_str or not quantity_str:
+                continue
+
+            try:
+                position = int(position_str)
+                quantity = float(quantity_str)
+
+                # Calculate timestamp: start + (position - 1) * resolution
+                # Position 1 is the first interval, so we subtract 1
+                offset_minutes = (position - 1) * resolution_minutes
+                timestamp = start_time + pd.Timedelta(minutes=offset_minutes)
+
+                series_dict[col_key][timestamp] = quantity
+            except (ValueError, TypeError):
+                continue
+
+    if not series_dict:
+        print(
+            f"    Warning: No time series data extracted. Found {len(time_series_elements)} TimeSeries elements."
+        )
+        return pd.DataFrame()
+
+    print(f"    Extracted {len(series_dict)} unique time series")
+
+    # Build DataFrame from collected data
+    # Get all unique timestamps
+    all_timestamps = set()
+    for ts_dict in series_dict.values():
+        all_timestamps.update(ts_dict.keys())
+    all_timestamps = sorted(all_timestamps)
+
+    # Build MultiIndex columns
+    columns = list(series_dict.keys())
+    multi_index = pd.MultiIndex.from_tuples(
+        columns, names=["area", "name", "resolution", "eic"]
+    )
+
+    # Build DataFrame
+    data = {}
+    for col_key in columns:
+        ts_dict = series_dict[col_key]
+        data[col_key] = [ts_dict.get(ts, np.nan) for ts in all_timestamps]
+
+    df = pd.DataFrame(data, index=all_timestamps, columns=multi_index)
+    df.index.name = "time"
+
+    return df
+
+
+def _parse_resolution(resolution_str: str) -> Optional[int]:
+    """Parse ISO 8601 duration string to minutes.
+
+    Examples:
+        "PT60M" -> 60
+        "PT15M" -> 15
+        "PT1H" -> 60
+    """
+    if not resolution_str.startswith("PT"):
+        return None
+
+    resolution_str = resolution_str[2:]  # Remove "PT"
+    minutes = 0
+
+    # Parse hours
+    if "H" in resolution_str:
+        hours_str = resolution_str.split("H")[0]
+        try:
+            minutes += int(hours_str) * 60
+            resolution_str = resolution_str.split("H", 1)[1]
+        except (ValueError, IndexError):
+            pass
+
+    # Parse minutes
+    if "M" in resolution_str:
+        mins_str = resolution_str.split("M")[0]
+        try:
+            minutes += int(mins_str)
+        except ValueError:
+            pass
+
+    return minutes if minutes > 0 else None
+
+
+# -----------------------------
 # Generation aggregation helpers
 # -----------------------------
 
@@ -182,6 +354,27 @@ def daterange_chunks(
         cur = nxt
 
 
+def normalize_unit_mrid(series: pd.Series) -> pd.Series:
+    """Normalize unit_mRID by removing quotes, stripping whitespace, and handling edge cases.
+
+    Handles cases like:
+    - '48W00000WLNYO-4-' (with quotes)
+    - 22W201902151---T (without quotes)
+    - Trailing/leading whitespace
+    """
+    # Convert to string, handling NaN
+    result = series.astype(str)
+    # Replace 'nan' string with actual NaN
+    result = result.replace("nan", np.nan)
+    # Remove quotes (both single and double) and strip
+    result = (
+        result.str.replace("'", "", regex=False)  # Remove single quotes
+        .str.replace('"', "", regex=False)  # Remove double quotes
+        .str.strip()  # Strip whitespace
+    )
+    return result
+
+
 def read_coords_frame(
     path: Optional[Path], unit_col: str, lat_col: str, lon_col: str
 ) -> Optional[pd.DataFrame]:
@@ -189,25 +382,48 @@ def read_coords_frame(
         return None
     ext = path.suffix.lower()
     if ext in (".xlsx", ".xls"):
-        df = pd.read_excel(path)
+        # Read Excel, ensuring unit_mRID column is read as string to preserve quotes if present
+        df = pd.read_excel(path, dtype={unit_col: str})
     else:
-        df = pd.read_csv(path)
+        df = pd.read_csv(path, dtype={unit_col: str})
     required = [unit_col, lat_col, lon_col]
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise ValueError(f"Missing columns in coordinates file {path}: {missing}")
+
+    # Show sample of raw data before normalization
+    print(f"  Reading coordinates from {path}")
+    print(f"  Sample raw unit_mRID values (first 3): {list(df[unit_col].head(3))}")
+
     df = df.rename(
         columns={unit_col: "unit_mRID", lat_col: "latitude", lon_col: "longitude"}
     )
-    df["unit_mRID"] = (
-        df["unit_mRID"].astype(str).str.strip().str.replace("'", "")
-    )  # remove ' from unit_mRID
+    # Normalize unit_mRID to match format from A95 document
+    df["unit_mRID"] = normalize_unit_mrid(df["unit_mRID"])
+
+    # Show sample after normalization
+    print(
+        f"  Sample normalized unit_mRID values (first 3): {list(df['unit_mRID'].head(3))}"
+    )
+
+    # Ensure latitude and longitude are numeric
+    df["latitude"] = pd.to_numeric(df["latitude"], errors="coerce")
+    df["longitude"] = pd.to_numeric(df["longitude"], errors="coerce")
+
+    # Report how many rows have valid coordinates
+    valid_coords = df["latitude"].notna() & df["longitude"].notna()
+    print(f"  Found {valid_coords.sum()}/{len(df)} rows with valid coordinates")
+
     return df
 
 
 def build_plant_catalog(
     df_units: pd.DataFrame, coords_df: Optional[pd.DataFrame]
 ) -> pd.DataFrame:
+    # Normalize unit_mRID in df_units to match Excel format
+    df_units = df_units.copy()
+    df_units["unit_mRID"] = normalize_unit_mrid(df_units["unit_mRID"])
+
     # Per-plant aggregation
     plant_units_map = (
         df_units.groupby(["resource_mRID", "resource_name"], dropna=False)
@@ -227,13 +443,58 @@ def build_plant_catalog(
     )
 
     if coords_df is not None:
+        # Ensure coords_df unit_mRID is also normalized (should already be, but double-check)
+        coords_df = coords_df.copy()
+        coords_df["unit_mRID"] = normalize_unit_mrid(coords_df["unit_mRID"])
+
+        # Remove rows with NaN unit_mRID from coords_df before merge
+        coords_df_clean = coords_df.dropna(subset=["unit_mRID"]).copy()
+
+        # Debug: print some sample unit_mRIDs to verify matching
+        sample_units = df_units["unit_mRID"].dropna().unique()[:10]
+        sample_coords = coords_df_clean["unit_mRID"].dropna().unique()[:10]
+        print(
+            f"  Sample unit_mRIDs from A95 ({len(df_units['unit_mRID'].dropna().unique())} unique): {list(sample_units)}"
+        )
+        print(
+            f"  Sample unit_mRIDs from Excel ({len(coords_df_clean['unit_mRID'].dropna().unique())} unique): {list(sample_coords)}"
+        )
+
+        # Check for exact matches
+        units_set = set(df_units["unit_mRID"].dropna().astype(str))
+        coords_set = set(coords_df_clean["unit_mRID"].dropna().astype(str))
+        matches = units_set & coords_set
+        print(f"  Found {len(matches)} exact matches between A95 and Excel unit_mRIDs")
+
         units_with_coords = df_units[
             ["resource_mRID", "resource_name", "unit_mRID"]
         ].merge(
-            coords_df[["unit_mRID", "latitude", "longitude"]],
+            coords_df_clean[["unit_mRID", "latitude", "longitude"]],
             on="unit_mRID",
             how="left",
         )
+
+        # Debug: check how many matches we got
+        matched_count = units_with_coords["latitude"].notna().sum()
+        total_count = len(units_with_coords)
+        print(f"  Matched {matched_count}/{total_count} units with coordinates")
+
+        if matched_count == 0 and total_count > 0:
+            # Try to find why matching failed - show some examples
+            print(f"  Warning: No matches found! Checking first few values:")
+            print(f"    A95 sample: {list(df_units['unit_mRID'].dropna().head(3))}")
+            print(
+                f"    Excel sample: {list(coords_df_clean['unit_mRID'].dropna().head(3))}"
+            )
+            # Check if there are any similar values (fuzzy matching)
+            for unit_val in list(df_units["unit_mRID"].dropna().head(3)):
+                similar = [
+                    c
+                    for c in coords_df_clean["unit_mRID"].dropna()
+                    if str(unit_val) in str(c) or str(c) in str(unit_val)
+                ]
+                if similar:
+                    print(f"    Found similar for '{unit_val}': {similar[:3]}")
         plant_coords = (
             units_with_coords.groupby(["resource_mRID", "resource_name"], dropna=False)[
                 ["latitude", "longitude"]
@@ -384,9 +645,13 @@ def polite_request_with_retries(
             if raise_on_no_data:
                 raise
             return None
-        except Exception as exc:  # pragma: no cover
+        except (
+            requests.exceptions.RequestException,
+            requests.exceptions.HTTPError,
+        ) as exc:
+            # HTTP errors or connection errors - retry with backoff
             print(
-                f"Connection Error (attempt {attempt}/{max_retries}): {type(exc).__name__}: {exc}"
+                f"Connection/HTTP Error (attempt {attempt}/{max_retries}): {type(exc).__name__}: {exc}"
             )
             if attempt >= max_retries:
                 print(f"Max retries ({max_retries}) exceeded. Giving up.")
@@ -394,6 +659,17 @@ def polite_request_with_retries(
             # Simple backoff
             backoff_time = sleep_sec * attempt
             print(f"Connection Error, retrying in {backoff_time} seconds")
+            safe_sleep(backoff_time)
+        except Exception as exc:  # pragma: no cover
+            print(
+                f"Unexpected Error (attempt {attempt}/{max_retries}): {type(exc).__name__}: {exc}"
+            )
+            if attempt >= max_retries:
+                print(f"Max retries ({max_retries}) exceeded. Giving up.")
+                raise
+            # Simple backoff
+            backoff_time = sleep_sec * attempt
+            print(f"Error, retrying in {backoff_time} seconds")
             safe_sleep(backoff_time)
 
 
@@ -404,11 +680,62 @@ def direct_request(params):
     headers = {}
 
     response = requests.request("GET", url, headers=headers, data=payload)
+
+    # Check for HTTP errors
+    if response.status_code != 200:
+        error_msg = f"HTTP {response.status_code}: {response.text[:500]}"
+        if response.status_code == 400:
+            # Bad request might mean no data available
+            raise NoMatchingDataError(error_msg)
+        raise requests.exceptions.HTTPError(error_msg)
+
+    # Check if response contains error messages
+    if response.text and (
+        "No matching data found" in response.text or "No matching data" in response.text
+    ):
+        raise NoMatchingDataError("No matching data found in API response")
+
     return response
 
 
+def query_generation_per_plant_direct(
+    zone: str,
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    psr_type: str,
+) -> pd.DataFrame:
+    """Query generation per plant using direct API request.
+
+    Returns DataFrame with MultiIndex columns (area, name, resolution, eic) and datetime index.
+    """
+    params = {
+        "documentType": "A73",
+        "processType": "A16",
+        "in_Domain": zone,
+        "periodStart": start.strftime("%Y%m%d%H%M"),
+        "periodEnd": end.strftime("%Y%m%d%H%M"),
+        "PsrType": psr_type,
+    }
+
+    try:
+        response = direct_request(params)
+        if response.status_code != 200:
+            raise ValueError(
+                f"API returned status {response.status_code}: {response.text[:200]}"
+            )
+
+        df = parse_generation_marketdoc(response.text, zone)
+        if df.empty:
+            print(f"    Warning: Parser returned empty DataFrame for {start} to {end}")
+        return df
+    except Exception as e:
+        print(
+            f"    Error in query_generation_per_plant_direct: {type(e).__name__}: {e}"
+        )
+        raise
+
+
 def export_zone_psr(
-    client: EntsoePandasClient,
     zone: str,
     psr: str,
     start: pd.Timestamp,
@@ -470,30 +797,59 @@ def export_zone_psr(
     for chunk_start, chunk_end in tqdm(
         list(daterange_chunks(start, end, chunk_days)), desc=f"{zone}/{psr}"
     ):
-        # Query generation
+        # Query generation using direct API request
         gen_raw = polite_request_with_retries(
-            client.query_generation_per_plant,
-            country_code=zone,
+            query_generation_per_plant_direct,
+            zone=zone,
             start=chunk_start.tz_convert("UTC"),
             end=chunk_end.tz_convert("UTC"),
             psr_type=psr,
-            include_eic=True,
+            raise_on_no_data=False,
         )
         if gen_raw is None or gen_raw.empty:
+            print(f"  No data returned for {chunk_start} to {chunk_end}")
             continue
 
-        # Aggregate to plant
-        gen_agg = aggregate_to_plant(gen_raw, unit_to_resource)
+        print(f"  Retrieved {len(gen_raw.columns)} columns, {len(gen_raw)} time points")
+
+        # The A73 document returns registeredResource.mRID which is resource_mRID (plant level)
+        # So we need to convert the MultiIndex columns from (area, name, resolution, eic)
+        # where eic is actually resource_mRID, to simple resource_mRID columns
+
+        # Extract resource_mRIDs from the eic level of MultiIndex
+        resource_mrids = [str(t[-1]) for t in gen_raw.columns]
+
+        # Convert MultiIndex to simple columns with resource_mRID
+        gen_agg = gen_raw.copy()
+        gen_agg.columns = resource_mrids
+
+        # Group by resource_mRID in case there are duplicates (aggregate if multiple units per plant)
+        # Use groupby on columns to sum duplicates
+        gen_agg = gen_agg.groupby(gen_agg.columns, axis=1).sum(min_count=1)
+        gen_agg = gen_agg.sort_index(axis=1)
+
         if gen_agg.empty:
+            print(f"  Aggregated DataFrame is empty")
             continue
 
-        # Filter to plants that have coordinates (if provided)
-        keep_plants = set(plant_catalog_filtered["resource_mRID"]) & set(
-            gen_agg.columns
+        print(
+            f"  After processing: {len(gen_agg.columns)} plants, {len(gen_agg)} time points"
         )
+
+        # Filter to plants that exist in the catalog
+        catalog_resource_mrids = set(
+            plant_catalog_filtered["resource_mRID"].astype(str)
+        )
+        keep_plants = set(gen_agg.columns.astype(str)) & catalog_resource_mrids
+
         if not keep_plants:
+            print(f"  No matching plants after filtering.")
+            print(f"  Available in catalog: {list(catalog_resource_mrids)[:10]}...")
+            print(f"  Available in data: {list(gen_agg.columns.astype(str))[:10]}...")
             continue
+
         gen_agg = gen_agg.loc[:, sorted(keep_plants)]
+        print(f"  Final: {len(gen_agg.columns)} plants to write")
 
         # Append or init Zarr
         append_or_init_zarr(zarr_path, gen_agg, plant_catalog_filtered, attrs)
@@ -518,8 +874,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         default=["B18"],
         help="PSR types, B18 (offshore wind) or B19 (onshore wind) or both",
     )
-    p.add_argument("--start", default="2021-01-01", help="Start date YYYY-MM-DD (UTC)")
-    p.add_argument("--end", default="2021-01-03", help="End date YYYY-MM-DD (UTC)")
+    p.add_argument("--start", default="2020-01-01", help="Start date YYYY-MM-DD (UTC)")
+    p.add_argument("--end", default="2021-02-03", help="End date YYYY-MM-DD (UTC)")
     p.add_argument(
         "--chunk-days", type=int, default=100, help="Chunk size in days for API queries"
     )
@@ -577,12 +933,10 @@ def main(argv: Optional[List[str]] = None) -> None:
     token = get_entsoe_token()
     if not token:
         print(
-            "No ENTSO-E token found. Set ENTSOE_API_TOKEN in environment or .env",
+            "No ENTSO-E token found. Set ENTSOE_TOKEN in environment or .env",
             file=sys.stderr,
         )
         sys.exit(1)
-
-    client = EntsoePandasClient(api_key=token)
 
     coords_df_off = None
     coords_df_on = None
@@ -595,25 +949,27 @@ def main(argv: Optional[List[str]] = None) -> None:
             args.excel_on, args.excel_unit_col, args.excel_lat_col, args.excel_lon_col
         )
 
-    # for zone in args.zones:
-    for psr in args.psr:
-        if psr == "B18":
-            coords_df = coords_df_off
-        elif psr == "B19":
-            coords_df = coords_df_on
-        else:
-            raise ValueError(f"Invalid PSR type: {psr}")
-        export_zone_psr(
-            client=client,
-            zone=args.zones,
-            psr=psr,
-            start=start,
-            end=end,
-            chunk_days=args.chunk_days,
-            sleep_sec=args.sleep_sec,
-            coords_df=coords_df,
-            out_dir=args.out_dir,
-        )
+    # Handle zones as list (from nargs="+")
+    zones_list = args.zones if isinstance(args.zones, list) else [args.zones]
+
+    for zone in zones_list:
+        for psr in args.psr:
+            if psr == "B18":
+                coords_df = coords_df_off
+            elif psr == "B19":
+                coords_df = coords_df_on
+            else:
+                raise ValueError(f"Invalid PSR type: {psr}")
+            export_zone_psr(
+                zone=zone,
+                psr=psr,
+                start=start,
+                end=end,
+                chunk_days=args.chunk_days,
+                sleep_sec=args.sleep_sec,
+                coords_df=coords_df,
+                out_dir=args.out_dir,
+            )
 
 
 if __name__ == "__main__":

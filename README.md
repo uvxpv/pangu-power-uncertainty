@@ -114,6 +114,31 @@ directly from their public GitHub repositories using PEP 508 URL syntax.
 
 ---
 
+## Data
+
+All required data for training, validation, and inference in the thesis experiments is stored on the **LSDF** (KIT) and is referenced via absolute paths in `pangu_power/config.py` (and related config modules).
+
+* On the LSDF/KIT system used for this work, these paths are already set correctly; **no additional data preparation steps are required** to reproduce the experiments, as long as the referenced files remain available.
+* This includes:
+
+  * preprocessed synthetic datasets,
+  * reanalysis / forecast fields (e.g. ERA5/IFS),
+  * processed ENTSO-E wind park generation data.
+
+These data sets are **not contained in this repository** and cannot be fully reconstructed from the repository alone. The construction of the synthetic dataset and other preprocessing steps are described in the accompanying thesis.
+
+For details on where the files are stored and which datasets are used, see:
+
+* `pangu_power/config.py`
+* additional config files referenced from there (e.g. paths for IFS, ERA5, and real wind park zarr stores).
+
+External users who do not have access to the LSDF environment will need to:
+
+* adapt the paths in `config.py` to their own data locations, and
+* provide equivalent datasets (synthetic and/or real) if they wish to run the full pipeline.
+
+---
+
 ## Repository structure (overview)
 
 * `pangu_power/`
@@ -183,12 +208,3 @@ A typical workflow is:
    * writes ensemble forecasts to `ensemble_forecast_output/`.
 
 See `uncertainty_approaches/README.md` for method-specific instructions and example commands.
-
----
-
-## Data
-
-The repository does **not** include raw ERA5/IFS or ENTSO-E data due to size and licensing.
-
-* ENTSO-E wind park generation data can be retrieved and preprocessed using the scripts in `entsoe_data/` (see its `README.md` for details).
-* Paths to processed datasets are configured in `pangu_power/config.py`.

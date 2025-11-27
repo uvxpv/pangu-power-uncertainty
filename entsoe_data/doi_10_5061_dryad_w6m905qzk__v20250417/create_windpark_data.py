@@ -151,10 +151,8 @@ def _build_dataset(
     if anchor.tzinfo is None:
         # Assume anchor is UTC if naive
         anchor = anchor.tz_localize("UTC")
-        print("case 1")
     else:
         anchor = anchor.tz_convert("UTC")
-        print("case 2")
 
     # Compute minutes since anchor as int64
     minutes_since_anchor = ((union_index - anchor) // pd.Timedelta(minutes=1)).astype(

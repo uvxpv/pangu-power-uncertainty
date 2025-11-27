@@ -36,6 +36,10 @@ uncertainty_approaches/easyuq/easyuq_pit.zarr/
 *.zarr
 *.csv
 *.json
+# don't ignore .json in entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/
+!entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/*.json
+entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/units.json
+entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/grouped_by_leadPartyId.json
 *.xlsx
 *.xml
 entsoe_data/doi_10_5061_dryad_w6m905qzk__v20250417/README.md
