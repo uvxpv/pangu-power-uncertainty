@@ -1,6 +1,8 @@
 # pangu-power-uncertainty
 
-This repository contains the code on adapting the AI weather model **Pangu-Weather** to offshore wind power forecasting, includes a real data pipeline and extends it with several **uncertainty quantification (UQ)** methods (Gaussian, Perlin, RFP, …).
+This repository contains the code on adapting the AI weather model **Pangu-Weather** to offshore wind power forecasting, includes a real-data pipeline and extends it with several **uncertainty quantification (UQ)** methods (Gaussian, Perlin, RFP, …).
+
+📄 **Master’s thesis (methods + results):** https://github.com/uvxpv/master-thesis
 
 - `pangu_power/`: **global config** (used in all folders), deterministic models, training/finetuning
 - `uncertainty_approaches/`: UQ methods that wrap deterministic models
